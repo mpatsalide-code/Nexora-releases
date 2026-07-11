@@ -1,0 +1,539 @@
+import { Eye, EyeOff, Lock, LogIn, Mail, ShieldQuestion, UserPlus, X } from 'lucide-react';
+import { useState } from 'react';
+import { SECURITY_QUESTIONS, useAuth } from '../auth/AuthProvider.jsx';
+
+const RECORDS_MISMATCH_MESSAGE = "The information provided doesn't match our records.";
+
+export default function LoginPage() {
+  const {
+    signIn,
+    signUp,
+    resetPassword,
+    confirmPasswordReset,
+    rememberedEmail,
+    isCloudAuthEnabled,
+    getLocalSecurityQuestion,
+    verifyLocalSecurityAnswer,
+    resetLocalPassword,
+  } = useAuth();
+  const [mode, setMode] = useState('login');
+  const [email, setEmail] = useState(rememberedEmail);
+  const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(Boolean(rememberedEmail));
+  const [showPassword, setShowPassword] = useState(false);
+  const [showDisclaimer, setShowDisclaimer] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
+  const [noAccountFound, setNoAccountFound] = useState(false);
+  const [securityQuestion, setSecurityQuestion] = useState(SECURITY_QUESTIONS[0]);
+  const [securityAnswer, setSecurityAnswer] = useState('');
+
+  // Local (non-cloud) password reset is a multi-step in-app flow, since a
+  // desktop build has no email backend to send a reset link through.
+  const [forgotStep, setForgotStep] = useState('email');
+  const [forgotQuestionText, setForgotQuestionText] = useState('');
+  const [forgotAnswerInput, setForgotAnswerInput] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [resetSuccessMessage, setResetSuccessMessage] = useState('');
+
+  // Cloud password reset uses Supabase's "Reset Password" email, which shows
+  // a plain 6-digit recovery code. The user types that code back in here,
+  // then sets a new password. See AuthProvider.resetPassword.
+  const [cloudResetStep, setCloudResetStep] = useState('email');
+  const [cloudResetCode, setCloudResetCode] = useState('');
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setNoAccountFound(false);
+    setResetSuccessMessage('');
+
+    try {
+      const payload = { email, password, rememberMe, securityQuestion, securityAnswer };
+      if (mode === 'login') {
+        await signIn(payload);
+      } else {
+        const result = await signUp(payload);
+        // Cloud signups with "Confirm email" enabled (Supabase's default)
+        // return a user but no session until the confirmation link is
+        // clicked — without this, the screen would just sit there with no
+        // feedback after a successful signup.
+        if (isCloudAuthEnabled && !result?.session) {
+          setMode('login');
+          setPassword('');
+          setResetSuccessMessage('Account created. Check your email for a confirmation link, then sign in.');
+        }
+      }
+    } catch (submitError) {
+      setError(submitError.message);
+      setNoAccountFound(submitError.code === 'NO_ACCOUNT');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResetSubmit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+
+    try {
+      await resetPassword(email);
+      setResetSent(true);
+      setCloudResetStep('code');
+      setCloudResetCode('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+    } catch (submitError) {
+      setError(submitError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCloudResetCodeSubmit(event) {
+    event.preventDefault();
+    setError('');
+    if (newPassword.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await confirmPasswordReset(email, cloudResetCode, newPassword);
+      setPassword('');
+      setResetSuccessMessage('Password updated. Please sign in with your new password.');
+      exitForgotMode();
+    } catch (submitError) {
+      setError(submitError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleForgotEmailSubmit(event) {
+    event.preventDefault();
+    setError('');
+    const result = getLocalSecurityQuestion(email);
+    if (!result.exists) {
+      setError(RECORDS_MISMATCH_MESSAGE);
+      return;
+    }
+    if (!result.hasQuestion) {
+      setForgotStep('unavailable');
+      return;
+    }
+    setForgotQuestionText(result.question);
+    setForgotAnswerInput('');
+    setForgotStep('question');
+  }
+
+  async function handleForgotAnswerSubmit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const ok = await verifyLocalSecurityAnswer(email, forgotAnswerInput);
+      if (!ok) {
+        setError(RECORDS_MISMATCH_MESSAGE);
+        return;
+      }
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setForgotStep('newPassword');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSetNewPasswordSubmit(event) {
+    event.preventDefault();
+    setError('');
+    if (newPassword.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await resetLocalPassword(email, forgotAnswerInput, newPassword);
+      setPassword('');
+      setResetSuccessMessage('Password updated. Please sign in with your new password.');
+      exitForgotMode();
+    } catch (submitError) {
+      setError(submitError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function enterForgotMode() {
+    setMode('forgot');
+    setError('');
+    setResetSent(false);
+    setResetSuccessMessage('');
+    setForgotStep('email');
+    setForgotAnswerInput('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setCloudResetStep('email');
+    setCloudResetCode('');
+  }
+
+  function exitForgotMode() {
+    setMode('login');
+    setError('');
+    setResetSent(false);
+    setForgotStep('email');
+    setCloudResetStep('email');
+  }
+
+  function renderLocalForgotFlow() {
+    if (forgotStep === 'unavailable') {
+      return (
+        <div className="auth-form">
+          <div className="auth-error">
+            Password reset is not available for this account because it was created before security questions were added.
+            Please contact support or create a new account.
+          </div>
+          <div className="auth-options">
+            <button type="button" onClick={exitForgotMode}>Back to login</button>
+          </div>
+        </div>
+      );
+    }
+
+    if (forgotStep === 'question') {
+      return (
+        <form onSubmit={handleForgotAnswerSubmit} className="auth-form">
+          <p className="auth-security-question">{forgotQuestionText}</p>
+          <label className="input-shell">
+            <ShieldQuestion size={18} />
+            <input
+              type="text"
+              placeholder="Your answer"
+              value={forgotAnswerInput}
+              onChange={(event) => setForgotAnswerInput(event.target.value)}
+              required
+            />
+          </label>
+
+          {error ? <div className="auth-error">{error}</div> : null}
+
+          <button className="primary-button auth-submit" type="submit" disabled={busy}>
+            <ShieldQuestion size={18} />
+            <span>{busy ? 'Checking…' : 'Verify answer'}</span>
+          </button>
+
+          <div className="auth-options">
+            <button type="button" onClick={exitForgotMode}>Back to login</button>
+          </div>
+        </form>
+      );
+    }
+
+    if (forgotStep === 'newPassword') {
+      return (
+        <form onSubmit={handleSetNewPasswordSubmit} className="auth-form">
+          <label className="input-shell">
+            <Lock size={18} />
+            <input
+              type={showPassword ? 'text' : 'password'}
+              placeholder="New password"
+              value={newPassword}
+              onChange={(event) => setNewPassword(event.target.value)}
+              minLength={6}
+              required
+            />
+            <button type="button" className="icon-button" onClick={() => setShowPassword((current) => !current)} aria-label="Toggle password visibility">
+              {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+            </button>
+          </label>
+
+          <label className="input-shell">
+            <Lock size={18} />
+            <input
+              type={showPassword ? 'text' : 'password'}
+              placeholder="Confirm new password"
+              value={confirmNewPassword}
+              onChange={(event) => setConfirmNewPassword(event.target.value)}
+              minLength={6}
+              required
+            />
+          </label>
+
+          {error ? <div className="auth-error">{error}</div> : null}
+
+          <button className="primary-button auth-submit" type="submit" disabled={busy}>
+            <Lock size={18} />
+            <span>{busy ? 'Saving…' : 'Set new password'}</span>
+          </button>
+
+          <div className="auth-options">
+            <button type="button" onClick={exitForgotMode}>Back to login</button>
+          </div>
+        </form>
+      );
+    }
+
+    return (
+      <form onSubmit={handleForgotEmailSubmit} className="auth-form">
+        <label className="input-shell">
+          <Mail size={18} />
+          <input
+            type="email"
+            placeholder="Email address"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            required
+          />
+        </label>
+
+        {error ? <div className="auth-error">{error}</div> : null}
+
+        <button className="primary-button auth-submit" type="submit">
+          <ShieldQuestion size={18} />
+          <span>Continue</span>
+        </button>
+
+        <div className="auth-options">
+          <button type="button" onClick={exitForgotMode}>Back to login</button>
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <main className="auth-page">
+      <div className="auth-backdrop" />
+      <div className="auth-art-mosaic" aria-hidden="true">
+        {Array.from({ length: 20 }).map((_, index) => <span key={index} />)}
+      </div>
+      {/* Dismissible disclaimer is intentionally non-modal so login remains available. */}
+      {showDisclaimer ? (
+        <aside className="auth-disclaimer-popup" role="note" aria-label="Content disclaimer">
+          <button type="button" className="auth-disclaimer-close" onClick={() => setShowDisclaimer(false)} aria-label="Dismiss disclaimer">
+            <X size={16} />
+          </button>
+          <strong>Content disclaimer</strong>
+          <p>We do not provide or host any content. This application is a player only. All media remains the property of their respective providers.</p>
+        </aside>
+      ) : null}
+      <section className="auth-panel onboarding-panel">
+        <div className="auth-brand">
+          <img src="./assets/logos/nexora-wordmark-master.png" alt="Nexora" className="auth-brand-logo" />
+          <span>Nexora Official Player</span>
+        </div>
+
+        <div>
+          <h1>{mode === 'login' ? 'Welcome back' : mode === 'signup' ? 'Create your account' : 'Reset your password'}</h1>
+          <p>
+            {mode === 'forgot'
+              ? isCloudAuthEnabled
+                ? cloudResetStep === 'code'
+                  ? 'Enter the 6-digit code we emailed you, then choose a new password.'
+                  : 'Enter your account email and we will send you a 6-digit reset code.'
+                : 'Verify your identity locally on this device to set a new password. No email is sent.'
+              : isCloudAuthEnabled
+                ? 'Sign in securely to sync profiles, favorites, history, and playlists across Nexora.'
+                : 'Nexora Official Player is ready. Sign in to launch your premium streaming dashboard.'}
+          </p>
+        </div>
+
+        {mode === 'forgot' ? (
+          isCloudAuthEnabled ? (
+            cloudResetStep === 'code' ? (
+              <form onSubmit={handleCloudResetCodeSubmit} className="auth-form">
+                <label className="input-shell">
+                  <ShieldQuestion size={18} />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="6-digit code from your email"
+                    value={cloudResetCode}
+                    onChange={(event) => setCloudResetCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                    maxLength={6}
+                    required
+                  />
+                </label>
+
+                <label className="input-shell">
+                  <Lock size={18} />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    placeholder="New password"
+                    value={newPassword}
+                    onChange={(event) => setNewPassword(event.target.value)}
+                    minLength={6}
+                    required
+                  />
+                  <button type="button" className="icon-button" onClick={() => setShowPassword((current) => !current)} aria-label="Toggle password visibility">
+                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </label>
+
+                <label className="input-shell">
+                  <Lock size={18} />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    placeholder="Confirm new password"
+                    value={confirmNewPassword}
+                    onChange={(event) => setConfirmNewPassword(event.target.value)}
+                    minLength={6}
+                    required
+                  />
+                </label>
+
+                {error ? <div className="auth-error">{error}</div> : null}
+
+                <button className="primary-button auth-submit" type="submit" disabled={busy}>
+                  <Lock size={18} />
+                  <span>{busy ? 'Saving…' : 'Set new password'}</span>
+                </button>
+
+                <div className="auth-options">
+                  <button type="button" onClick={() => setCloudResetStep('email')}>Didn't get a code? Resend</button>
+                  <button type="button" onClick={exitForgotMode}>Back to login</button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleResetSubmit} className="auth-form">
+                <label className="input-shell">
+                  <Mail size={18} />
+                  <input
+                    type="email"
+                    placeholder="Email address"
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    required
+                  />
+                </label>
+
+                {resetSent ? (
+                  <div className="auth-success">If an account exists for that email, a 6-digit code is on its way.</div>
+                ) : null}
+
+                {error ? <div className="auth-error">{error}</div> : null}
+
+                <button className="primary-button auth-submit" type="submit" disabled={busy}>
+                  <Mail size={18} />
+                  <span>{busy ? 'Sending…' : 'Send reset code'}</span>
+                </button>
+
+                <div className="auth-options">
+                  <button type="button" onClick={exitForgotMode}>Back to login</button>
+                </div>
+              </form>
+            )
+          ) : renderLocalForgotFlow()
+        ) : (
+          <form onSubmit={handleSubmit} className="auth-form">
+            <label className="input-shell">
+              <Mail size={18} />
+              <input
+                type="email"
+                placeholder="Email address"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                required
+              />
+            </label>
+
+            <label className="input-shell">
+              <Lock size={18} />
+              <input
+                type={showPassword ? 'text' : 'password'}
+                placeholder="Password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                minLength={6}
+                required
+              />
+              <button type="button" className="icon-button" onClick={() => setShowPassword((current) => !current)} aria-label="Toggle password visibility">
+                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </label>
+
+            {mode === 'signup' && !isCloudAuthEnabled ? (
+              <>
+                <label className="input-shell">
+                  <ShieldQuestion size={18} />
+                  <select
+                    value={securityQuestion}
+                    onChange={(event) => setSecurityQuestion(event.target.value)}
+                    required
+                  >
+                    {SECURITY_QUESTIONS.map((question) => (
+                      <option key={question} value={question}>{question}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="input-shell">
+                  <ShieldQuestion size={18} />
+                  <input
+                    type="text"
+                    placeholder="Your answer"
+                    value={securityAnswer}
+                    onChange={(event) => setSecurityAnswer(event.target.value)}
+                    required
+                  />
+                </label>
+              </>
+            ) : null}
+
+            <div className="auth-options">
+              <label className="checkbox-line">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(event) => setRememberMe(event.target.checked)}
+                />
+                <span>Remember Me</span>
+              </label>
+              {mode === 'login' ? (
+                <button type="button" onClick={enterForgotMode}>Forgot password?</button>
+              ) : null}
+            </div>
+
+            <div className="auth-options">
+              <span />
+              <button type="button" onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}>
+                {mode === 'login' ? 'Need an account?' : 'Have an account?'}
+              </button>
+            </div>
+
+            {mode === 'login' && resetSuccessMessage ? (
+              <div className="auth-success">{resetSuccessMessage}</div>
+            ) : null}
+
+            {error ? (
+              <div className="auth-error">
+                {error}
+                {noAccountFound ? (
+                  <button type="button" className="auth-error-action" onClick={() => { setMode('signup'); setError(''); setNoAccountFound(false); }}>
+                    Create an account with this email
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            <button className="primary-button auth-submit" type="submit" disabled={busy}>
+              {mode === 'login' ? <LogIn size={18} /> : <UserPlus size={18} />}
+              <span>{busy ? 'Please wait' : mode === 'login' ? 'Login' : 'Sign Up'}</span>
+            </button>
+          </form>
+        )}
+      </section>
+    </main>
+  );
+}

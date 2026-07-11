@@ -1,0 +1,8 @@
+# Ignore dev scripts
+scripts/
+
+# Ignore build outputs
+dist/
+build/
+release/
+node_modules/

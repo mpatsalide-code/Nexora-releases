@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release/
+build/
+document-edits/
+.angular/
+.claude/
+.env
+.DS_Store
+*.log
+database/local-cache.json
