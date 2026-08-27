@@ -6766,3 +6766,83 @@ charge, or production payment was created.
 **STOP GATE: Stripe Production Readiness Completion stops here. Do not enable
 Live mode, create live billing objects, charge customers, sign/notarize the
 desktop app, publish a release, or begin another phase.**
+
+## Phase 11.9 — Nexora 0.1.10 GitHub Release
+
+**PUBLISHED — RELEASE VERIFIED (2026-08-27).**
+
+The completed local production source was released as Nexora 0.1.10 after the
+explicit version bump from 0.1.9. The source commit was pushed to
+`mpatsalide-code/Nexora` without force-pushing:
+
+- Source commit: `fc18efebcc68eb00dac608e7e58c038f16181859`
+- Source tag: `v0.1.10`
+- Source branch: `main`
+- Release repository: `mpatsalide-code/Nexora-releases`
+- Release: `Nexora 0.1.10`
+- Release tag: `v0.1.10`
+- Release state: published, not draft, not prerelease
+
+### Artifacts
+
+- `Nexora-0.1.10-mac-arm64.dmg`
+  - size: `149,549,298` bytes
+  - SHA-256:
+    `43f3773a33e77027e69e7ab02dd756b651868b8265519007d4ce79a8d7111a56`
+- `Nexora-0.1.10-mac-arm64.zip`
+  - size: `149,119,488` bytes
+  - SHA-256:
+    `bd9ebd04c52f60844ae0845b2a071e3853f6903340b92e64736d10b6bd1524e5`
+
+The fresh unsigned macOS arm64 app reports version `0.1.10` and bundle ID
+`com.nexora.desktop`. The Phase 11 package verifier passed, and the packaged
+source contains the Premium plan-label fix, authenticated Customer Portal
+bridge, session-refresh path, and current GitHub updater.
+
+### Release gates
+
+- Production-scoped ESLint: **PASS**.
+- Production build: **PASS — 2,342 modules**.
+- Complete active Node suite: **132/132 passed**.
+- Stripe-focused tests: **19/19 passed**.
+- Secret scan: **PASS**; no literal Stripe keys, webhook secrets, bearer
+  tokens, private keys, `.env`, user data, screenshots, or development
+  archives were included.
+- `git diff --check`: **PASS**.
+- GitHub source push: **PASS**.
+- GitHub release publication: **PASS**.
+
+The repository-wide lint command still reports inherited errors exclusively
+inside the untouched `NEXORA_PLAYER_DEVELOPER_HANDOFF` archive and experimental
+copies. Production-scoped lint is clean.
+
+### Updater verification
+
+The preserved 0.1.9 packaged app was launched against the real GitHub release
+repository. Its updater returned:
+
+- current version: `0.1.9`;
+- update status: `available`;
+- available version: `0.1.10`;
+- message: `Nexora 0.1.10 is available.`;
+- Download bridge: **PASS**; the validated GitHub release asset/page opened
+  externally without installing or executing the update.
+
+The installed 0.1.10 packaged app was then checked against the same real
+repository. Its updater returned:
+
+- current version: `0.1.10`;
+- update status: `current`;
+- message: `Nexora 0.1.10 is the latest version.`
+
+No automatic installation or execution of downloaded code was performed.
+
+### Exclusions
+
+The release commit excludes `.env`, secrets, user data, screenshots, temporary
+builds, the developer-handoff archive, dormant Angular changes, experimental
+libmpv/IOSurface files, and unrelated generated artifacts. Those files remain
+on disk only where they were already present and were not deleted or reset.
+
+Stripe remains TEST/Sandbox-only. No Live Stripe object, Live secret, Live
+webhook, or real customer charge was created.
