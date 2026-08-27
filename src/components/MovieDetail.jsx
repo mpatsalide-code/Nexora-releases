@@ -1,9 +1,10 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronLeft, Languages, Users, X } from 'lucide-react';
+import { CheckCircle2, Clock3, ChevronLeft, Heart, Languages, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { proxifyAssetUrl } from '../services/proxyClient.js';
 import { enrichMovieMetadata } from '../services/metadataEnrichmentService.js';
 import { fetchTmdbCast } from '../services/tmdbPosterService.js';
+import { isLikelyPersonName, mergeCastMembers } from '../services/castMetadataService.js';
 import {
   getCleanMediaTitle,
   getMediaLanguageCode,
@@ -12,13 +13,27 @@ import {
   getProviderMediaVersions,
 } from '../services/seriesService.js';
 import { normalizeCastList } from '../services/xtreamService.js';
+import {
+  formatPlaybackTime,
+  getWatchProgress,
+  withSavedWatchProgress,
+} from '../services/watchProgressService.js';
 
-function getArtwork(item) {
+function getBackdropArtwork(item) {
   if (!item) return '';
   const metadataBackdrop = Array.isArray(item.metadata?.backdrop) ? item.metadata.backdrop.find(Boolean) : item.metadata?.backdrop;
   return (
     item.backdropUrl ||
     metadataBackdrop ||
+    item.metadata?.backdropUrl ||
+    item.metadata?.backdrop_path ||
+    ''
+  );
+}
+
+function getPosterArtwork(item) {
+  if (!item) return '';
+  return (
     item.customCoverUrl ||
     item.coverUrl ||
     item.posterUrl ||
@@ -32,25 +47,32 @@ function getArtwork(item) {
   );
 }
 
-function ProxiedArtwork({ src, className = '', fallback }) {
+function ProxiedArtwork({ src, fallbackSrc = '', className = '', fallback }) {
   const [imageSrc, setImageSrc] = useState('');
+  const [sourceIndex, setSourceIndex] = useState(0);
+  const sources = [src, fallbackSrc].filter((value, index, values) => value && values.indexOf(value) === index);
+  const activeSource = sources[sourceIndex] || '';
 
   useEffect(() => {
     let cancelled = false;
     setImageSrc('');
 
-    proxifyAssetUrl(src)
+    proxifyAssetUrl(activeSource)
       .then((nextUrl) => {
         if (!cancelled) setImageSrc(nextUrl);
       })
       .catch(() => {
-        if (!cancelled) setImageSrc(src || '');
+        if (!cancelled) setImageSrc(activeSource);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [src]);
+  }, [activeSource]);
+
+  useEffect(() => {
+    setSourceIndex(0);
+  }, [src, fallbackSrc]);
 
   return imageSrc ? (
     <img
@@ -61,7 +83,13 @@ function ProxiedArtwork({ src, className = '', fallback }) {
       loading="lazy"
       decoding="async"
       onLoad={(event) => event.currentTarget.classList.add('is-loaded')}
-      onError={() => setImageSrc('')}
+      onError={() => {
+        if (sourceIndex + 1 < sources.length) {
+          setSourceIndex((current) => current + 1);
+        } else {
+          setImageSrc('');
+        }
+      }}
     />
   ) : fallback;
 }
@@ -89,7 +117,7 @@ function getMovieDescription(movie) {
     sourceMetadata.description ||
     sourceMetadata.overview ||
     movie?.description ||
-    'Choose the provider version you want, then start playback.'
+    'No synopsis is available from this provider.'
   );
 }
 
@@ -128,7 +156,7 @@ function getMovieMetadataParts(movie, selectedVersion, versions) {
     formatRuntime(firstValue(movie?.runtime, movie?.duration, movie?.durationSeconds, movie?.metadata?.runtime, movie?.metadata?.duration, movie?.metadata?.durationSeconds)),
     firstValue(movie?.metadata?.genre, movie?.sourceItem?.metadata?.genre, movie?.category),
     getMediaLanguageLabel(selectedVersion),
-    `${versions.length || 1} version${versions.length === 1 ? '' : 's'}`,
+    versions.length > 1 ? `${versions.length} versions` : '',
   ].filter(Boolean);
 }
 
@@ -185,7 +213,7 @@ function normalizeCastMembers(...sources) {
 
   function addMember(name, image = '', character = '') {
     const normalizedName = String(name || '').replace(/\s+/g, ' ').trim();
-    if (!normalizedName || /^(?:n\/a|na|none|null|unknown)$/i.test(normalizedName)) return;
+    if (!normalizedName || /^(?:n\/a|na|none|null|unknown)$/i.test(normalizedName) || !isLikelyPersonName(normalizedName)) return;
     const key = normalizedName.toLowerCase();
     const current = byName.get(key);
     byName.set(key, {
@@ -209,18 +237,11 @@ function normalizeCastMembers(...sources) {
         'casts',
         'actors',
         'actor',
-        'director',
-        'directors',
         'stars',
         'people',
         'persons',
-        'movie_data',
-        'info',
-        'metadata',
-        'data',
         'tmdb',
         'credits',
-        'crew',
         'castDetails',
         'cast_members',
         'castMembers',
@@ -241,24 +262,17 @@ function getMovieCast(movie) {
       movie?.metadata?.cast,
     movie?.metadata?.actors ||
       movie?.metadata?.actor,
-    movie?.metadata?.director,
     movie?.metadata?.castDetails,
-    movie?.metadata?.movie_data,
-    movie?.metadata?.data,
     movie?.metadata?.tmdb,
     movie?.metadata?.credits,
     movie?.metadata?.castDetails,
     movie?.sourceItem?.cast,
     movie?.sourceItem?.actors,
     movie?.sourceItem?.actor,
-    movie?.sourceItem?.director,
     movie?.sourceItem?.metadata?.cast,
     movie?.sourceItem?.metadata?.actors,
     movie?.sourceItem?.metadata?.actor,
-    movie?.sourceItem?.metadata?.director,
     movie?.sourceItem?.metadata?.castDetails,
-    movie?.sourceItem?.metadata?.movie_data,
-    movie?.sourceItem?.metadata?.data,
     movie?.sourceItem?.metadata?.tmdb,
     movie?.sourceItem?.metadata?.credits,
     movie?.sourceItem?.metadata?.castDetails,
@@ -266,14 +280,10 @@ function getMovieCast(movie) {
       version.cast,
       version.actors,
       version.actor,
-      version.director,
       version.metadata?.cast,
       version.metadata?.actors,
       version.metadata?.actor,
-      version.metadata?.director,
       version.metadata?.castDetails,
-      version.metadata?.movie_data,
-      version.metadata?.data,
       version.metadata?.tmdb,
       version.metadata?.credits,
       version.metadata?.castDetails,
@@ -304,6 +314,14 @@ function withMovieVersionContext(movie, version, versions) {
     cleanTitle: getMovieTitle(movie),
     type: 'movie',
     streamUrl,
+    durationSeconds: Number(
+      movie?.durationSeconds
+      || movie?.metadata?.durationSeconds
+      || selectedVersion?.durationSeconds
+      || selectedVersion?.metadata?.durationSeconds
+      || 0,
+    ) || 0,
+    duration: movie?.duration || selectedVersion?.duration || '',
     versions,
     sourceItem: selectedVersion,
     selectedVersionId: selectedVersion?.id || movie?.selectedVersionId || '',
@@ -311,8 +329,8 @@ function withMovieVersionContext(movie, version, versions) {
     languageCode,
     languageName,
     metadata: {
-      ...(movie?.metadata || {}),
       ...(selectedVersion?.metadata || {}),
+      ...(movie?.metadata || {}),
       cleanTitle: getMovieTitle(movie),
       languageCode,
       languageName,
@@ -361,17 +379,20 @@ function logMovieDetailEvent(label, payload) {
 
 export default function MovieDetail({
   movie,
+  history = [],
   audioSelections = {},
   onClose,
   onPlayMovie,
   onSelectLanguage,
+  isFavorite = false,
+  onToggleFavorite,
 }) {
   const [selectedVersionId, setSelectedVersionId] = useState('');
   const [detailedMovie, setDetailedMovie] = useState(null);
   const [showAllVersions, setShowAllVersions] = useState(false);
   const [showFullDescription, setShowFullDescription] = useState(false);
   const [showAllCast, setShowAllCast] = useState(false);
-  const [tmdbCastPhotos, setTmdbCastPhotos] = useState({});
+  const [tmdbCastMembers, setTmdbCastMembers] = useState([]);
   const [isMetadataLoading, setIsMetadataLoading] = useState(false);
   const [isValidatingStream, setIsValidatingStream] = useState(false);
   const [unavailableVersion, setUnavailableVersion] = useState(null);
@@ -386,39 +407,45 @@ export default function MovieDetail({
   );
   const selectedLanguageLabel = getMediaLanguageLabel(selectedVersion);
   const activeMovie = detailedMovie || movie;
-  const artwork = getArtwork(activeMovie) || getArtwork(selectedVersion);
+  const backdropArtwork = getBackdropArtwork(activeMovie) || getBackdropArtwork(selectedVersion);
+  const posterArtwork = getPosterArtwork(activeMovie) || getPosterArtwork(selectedVersion);
   const title = getMovieTitle(movie);
   const description = getMovieDescription(activeMovie);
-  const castMembers = useMemo(() => getMovieCast(activeMovie), [activeMovie]);
+  const providerCastMembers = useMemo(() => getMovieCast(activeMovie), [activeMovie]);
+  const castMembers = useMemo(() => mergeCastMembers(providerCastMembers, tmdbCastMembers), [providerCastMembers, tmdbCastMembers]);
   const visibleCastMembers = showAllCast ? castMembers : castMembers.slice(0, 8);
   const visibleVersions = showAllVersions ? versions : versions.slice(0, 4);
   const metadataParts = getMovieMetadataParts(activeMovie, selectedVersion, versions);
   const isStartingPlayback = isValidatingStream;
+  const selectedPlaybackContext = useMemo(
+    () => withMovieVersionContext(activeMovie, selectedVersion, versions),
+    [activeMovie, selectedVersion, versions],
+  );
+  const watchProgress = useMemo(
+    () => getWatchProgress(history, selectedPlaybackContext),
+    [history, selectedPlaybackContext],
+  );
 
   useEffect(() => {
     setSelectedVersionId(defaultVersionId);
     setShowAllVersions(false);
     setShowFullDescription(false);
     setShowAllCast(false);
-    setTmdbCastPhotos({});
+    setTmdbCastMembers([]);
   }, [defaultVersionId, movie?.id]);
 
   // Lazily fetch real headshots from TMDB for cast members the provider gave us
   // by name only (no photo). Cached + rate-limited in the shared TMDB service;
   // never blocks rendering — the initial circles show until a photo swaps in.
   useEffect(() => {
-    if (!castMembers.some((member) => !member.image)) return undefined;
+    if (!title) return undefined;
     let cancelled = false;
     fetchTmdbCast({ mediaType: 'movie', title, year: getMovieYear(activeMovie) }).then((cast) => {
       if (cancelled || !cast.length) return;
-      const photos = {};
-      for (const person of cast) {
-        if (person.photo) photos[person.name.toLowerCase()] = person.photo;
-      }
-      if (Object.keys(photos).length) setTmdbCastPhotos(photos);
+      setTmdbCastMembers(cast.map((person) => ({ name: person.name, image: person.photo || '', character: person.character || '' })));
     });
     return () => { cancelled = true; };
-  }, [castMembers, title, activeMovie]);
+  }, [title, activeMovie]);
 
   useEffect(() => {
     let cancelled = false;
@@ -486,7 +513,7 @@ export default function MovieDetail({
   }
 
   async function playSelectedVersion() {
-    const selectedContext = withMovieVersionContext(activeMovie, selectedVersion, versions);
+    const selectedContext = withSavedWatchProgress(history, selectedPlaybackContext);
     const streamId = getSafeMovieStreamId(activeMovie, selectedVersion);
     logMovieDetailEvent('play requested', {
       title,
@@ -559,7 +586,7 @@ export default function MovieDetail({
       >
         <div className="catalog-detail-page">
           <div className="catalog-detail-backdrop-art">
-            <ProxiedArtwork src={artwork} fallback={null} />
+            <ProxiedArtwork src={backdropArtwork} fallbackSrc={posterArtwork} fallback={null} />
           </div>
           <div className="catalog-detail-gradient" />
 
@@ -578,6 +605,16 @@ export default function MovieDetail({
                 <span>{activeMovie?.metadata?.genre || activeMovie?.category || 'Movie'}</span>
                 <span>{versions.length || 1} version{versions.length === 1 ? '' : 's'}</span>
               </div>
+              {watchProgress ? (
+                <div className={`catalog-title-watch-status${watchProgress.completed ? ' is-complete' : ''}`}>
+                  {watchProgress.completed ? <CheckCircle2 size={16} /> : <Clock3 size={16} />}
+                  <span>
+                    {watchProgress.completed
+                      ? `Watched ${watchProgress.watchedAtLabel}`
+                      : `${watchProgress.percent}% watched · Resume at ${formatPlaybackTime(watchProgress.progressSeconds)} · ${watchProgress.watchedAtLabel}`}
+                  </span>
+                </div>
+              ) : null}
               {metadataParts.length ? (
                 <div className="catalog-metadata-strip">
                   {metadataParts.map((part) => <span key={part}>{part}</span>)}
@@ -591,19 +628,31 @@ export default function MovieDetail({
                   </button>
                 ) : null}
               </div>
-              <button
-                type="button"
-                className="catalog-detail-primary"
-                onClick={playSelectedVersion}
-                aria-busy={isValidatingStream ? 'true' : 'false'}
-                disabled={
-                  isValidatingStream ||
-                  !(selectedVersion?.streamUrl || selectedVersion?.metadata?.streamUrl || selectedVersion?.url || movie.streamUrl)
-                }
-              >
-                <span className="catalog-play-icon" />
-                {isValidatingStream ? 'Checking Version…' : 'Start Movie'}
-              </button>
+              <div className="catalog-detail-cta-row">
+                <button
+                  type="button"
+                  className="catalog-detail-primary"
+                  onClick={playSelectedVersion}
+                  aria-busy={isValidatingStream ? 'true' : 'false'}
+                  disabled={
+                    isValidatingStream ||
+                    !(selectedVersion?.streamUrl || selectedVersion?.metadata?.streamUrl || selectedVersion?.url || movie.streamUrl)
+                  }
+                >
+                  <span className="catalog-play-icon" />
+                  {isValidatingStream
+                    ? 'Checking Version…'
+                    : (watchProgress?.completed ? 'Play Again' : (watchProgress ? `Resume at ${formatPlaybackTime(watchProgress.progressSeconds)}` : 'Play'))}
+                </button>
+                {onToggleFavorite ? (
+                  <button type="button" className={`catalog-detail-list-button${isFavorite ? ' is-active' : ''}`} aria-pressed={isFavorite} onClick={() => onToggleFavorite(movie)}>
+                    <Heart size={17} fill={isFavorite ? 'currentColor' : 'none'} /> {isFavorite ? 'In Watchlist' : 'Watchlist'}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="catalog-detail-poster" aria-hidden="true">
+              <ProxiedArtwork src={posterArtwork} fallbackSrc={backdropArtwork} fallback={null} />
             </div>
           </section>
 
@@ -612,14 +661,14 @@ export default function MovieDetail({
               <div className="catalog-detail-card">
                 <div className="catalog-card-heading">
                   <h2><Users size={18} /> Cast</h2>
-                  <span>{isMetadataLoading ? 'Loading' : `${castMembers.length} listed`}</span>
+                  <span>{isMetadataLoading ? 'Loading' : `${castMembers.length} people`}</span>
                 </div>
                 {isMetadataLoading ? (
                   <p className="catalog-detail-loading-text">Loading movie details…</p>
                 ) : (
                   <div className="catalog-cast-list">
                     {visibleCastMembers.map((member) => {
-                      const castPhoto = member.image || tmdbCastPhotos[member.name.toLowerCase()] || '';
+                      const castPhoto = member.image || '';
                       return (
                         <span key={member.name}>
                           <b>
@@ -628,7 +677,7 @@ export default function MovieDetail({
                               : getCastInitials(member.name)}
                           </b>
                           <strong>{member.name}</strong>
-                          <small>{member.character || 'Cast'}</small>
+                          {member.character ? <small>{member.character}</small> : null}
                         </span>
                       );
                     })}
@@ -642,7 +691,7 @@ export default function MovieDetail({
               </div>
             ) : null}
 
-            <div className="catalog-detail-card catalog-versions-card">
+            {versions.length > 1 ? <div className="catalog-detail-card catalog-versions-card">
               <div className="catalog-card-heading">
                 <h2><Languages size={18} /> Versions</h2>
                 <span>{selectedLanguageLabel}</span>
@@ -675,7 +724,7 @@ export default function MovieDetail({
                   </button>
                 ) : null}
               </div>
-            </div>
+            </div> : null}
           </section>
 
           {unavailableVersion ? (

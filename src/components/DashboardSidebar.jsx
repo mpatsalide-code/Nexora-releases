@@ -1,39 +1,75 @@
+import { useEffect, useRef } from 'react';
 import {
-  Bug,
+  Bookmark,
+  Crown,
   Download,
   Film,
-  Heart,
-  ListVideo,
-  Plus,
-  RotateCw,
+  Home,
+  Monitor,
   Search,
-  UserCircle,
+  Settings,
   Tv,
 } from 'lucide-react';
+import NexoraWordmark from './NexoraWordmark.jsx';
 
 const SIDEBAR_GROUPS = [
   {
     id: 'main',
     items: [
-      { id: 'movie', label: 'Movies', icon: Film, countKey: 'movie' },
-      { id: 'series', label: 'TV Series', icon: ListVideo, countKey: 'series' },
+      { id: 'home', label: 'Home', icon: Home, countKey: null },
       { id: 'live', label: 'Live TV', icon: Tv, countKey: 'live' },
-      { id: 'favorites', label: 'My List', icon: Heart, countKey: 'favorites' },
-      { id: 'downloads', label: 'Downloads', icon: Download, countKey: 'downloads' },
+      { id: 'movie', label: 'Movies', icon: Film, countKey: 'movie' },
+      { id: 'series', label: 'Series', icon: Monitor, countKey: 'series' },
       { id: 'search', label: 'Search', icon: Search, countKey: null },
-      { id: 'report-bug', label: 'Report a Bug', icon: Bug, countKey: null, action: true },
+      { id: 'favorites', label: 'Watchlist', icon: Bookmark, countKey: 'favorites' },
+      { id: 'downloads', label: 'Downloads', icon: Download, countKey: 'downloads' },
+      { id: 'settings', label: 'Settings', icon: Settings, countKey: null },
     ],
   },
 ];
 
-export default function DashboardSidebar({ activeSection, counts, isCatalogLoading = false, onOpenAccount, onOpenAdd, onOpenBugReport, onSelectSection }) {
+export default function DashboardSidebar({
+  activeSection,
+  counts = {},
+  isCatalogLoading = false,
+  onOpenPremium,
+  onSelectSection,
+  showCounts = true,
+  showPremium = true,
+  className = '',
+}) {
+  const navRef = useRef(null);
+
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return undefined;
+
+    const frame = window.requestAnimationFrame(() => {
+      const activeItem = nav.querySelector('button.active');
+      if (!activeItem) return;
+
+      const navRect = nav.getBoundingClientRect();
+      const itemRect = activeItem.getBoundingClientRect();
+      const safeInset = 8;
+
+      if (itemRect.top < navRect.top + safeInset) {
+        nav.scrollTop -= navRect.top + safeInset - itemRect.top;
+      } else if (itemRect.bottom > navRect.bottom - safeInset) {
+        nav.scrollTop += itemRect.bottom - (navRect.bottom - safeInset);
+      }
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeSection]);
+
   return (
-    <aside className="dashboard-sidebar">
+    <aside className={`dashboard-sidebar ${className}`.trim()}>
       <div className="sidebar-brand">
-        <img src="./assets/logos/nexora-sidebar-wordmark.png" alt="Nexora" />
+        <NexoraWordmark className="sidebar-wordmark" />
+        <img className="sidebar-symbol" src="./assets/logos/nexora-symbol-transparent.png" alt="" aria-hidden="true" />
       </div>
 
-      <nav className="sidebar-nav" aria-label="Nexora library sections">
+      <nav ref={navRef} className="sidebar-nav" aria-label="Nexora library sections">
         {SIDEBAR_GROUPS.map((group) => (
           <div className="sidebar-nav-group" key={group.id}>
             {group.label ? <div className="sidebar-group-title">{group.label}</div> : null}
@@ -42,11 +78,13 @@ export default function DashboardSidebar({ activeSection, counts, isCatalogLoadi
                 type="button"
                 key={`${group.id}-${label}`}
                 className={!action && activeSection === id ? 'active' : ''}
-                onClick={() => (action ? onOpenBugReport?.() : onSelectSection(id))}
+                aria-label={label}
+                aria-current={!action && activeSection === id ? 'page' : undefined}
+                onClick={() => onSelectSection(id)}
               >
                 <Icon size={18} />
                 <span>{label}</span>
-                {countKey && !(isCatalogLoading && (countKey === 'movie' || countKey === 'series' || countKey === 'live')) ? (
+                {showCounts && countKey && !(isCatalogLoading && (countKey === 'movie' || countKey === 'series' || countKey === 'live')) ? (
                   <small>{counts[countKey] || 0}</small>
                 ) : null}
               </button>
@@ -55,25 +93,14 @@ export default function DashboardSidebar({ activeSection, counts, isCatalogLoadi
         ))}
       </nav>
 
-      <div className="sidebar-bottom-actions">
-        <button type="button" className="sidebar-pill-action" onClick={onOpenAccount}>
-          <UserCircle size={16} />
-          <span>Account</span>
-        </button>
-        <button type="button" className="sidebar-pill-action" onClick={onOpenAdd}>
-          <Plus size={16} />
-          <span>Add</span>
-        </button>
-        <button
-          type="button"
-          className="sidebar-pill-action sidebar-reload-action"
-          onClick={() => window.location.reload()}
-          title="Reload app"
-          aria-label="Reload app"
-        >
-          <RotateCw size={16} />
-        </button>
-      </div>
+      {showPremium ? <div className="sidebar-bottom-actions">
+        <div className="sidebar-premium-card">
+          <Crown size={24} />
+          <strong>Unlimited Entertainment</strong>
+          <small>Enjoy all premium features</small>
+          <button type="button" onClick={onOpenPremium}>Premium</button>
+        </div>
+      </div> : null}
     </aside>
   );
 }

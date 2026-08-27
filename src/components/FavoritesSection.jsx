@@ -1,110 +1,421 @@
 import { motion } from 'framer-motion';
-import { Film, Grid2X2, Heart, ListVideo, Search, Tv } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { getCleanMediaTitle, getCleanSeriesTitle } from '../services/seriesService.js';
-import { getFavoriteKey } from '../services/userDataService.js';
-import MediaCard from './MediaCard.jsx';
+import {
+  Bookmark,
+  Clapperboard,
+  Film,
+  Heart,
+  ListVideo,
+  Play,
+  Radio,
+  Star,
+  Trash2,
+  Tv,
+} from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { getCachedAssetUrl, isAssetUrlFailed, markAssetUrlFailed, proxifyAssetUrl } from '../services/proxyClient.js';
+import { fetchXtreamEpg } from '../services/xtreamService.js';
+import { formatEpgTimeRange } from '../services/epgService.js';
+import { getSeriesTextDirection } from '../services/seriesService.js';
+import {
+  dedupeWatchlistItems,
+  getWatchlistArtworkUrl,
+  getWatchlistCategory,
+  getWatchlistDurationSeconds,
+  getWatchlistEpg,
+  getWatchlistItemKey,
+  getWatchlistProgressLabel,
+  getWatchlistProgressPercent,
+  getWatchlistRating,
+  getWatchlistSeriesProgress,
+  getWatchlistTitle,
+  getWatchlistType,
+  getWatchlistYear,
+  formatWatchlistDuration,
+  resolveWatchlistProgress,
+} from '../services/watchlistService.js';
 
-const FAVORITE_FILTERS = [
-  { id: 'all', label: 'All', Icon: Grid2X2 },
-  { id: 'movie', label: 'Movies', Icon: Film },
-  { id: 'series', label: 'Series', Icon: ListVideo },
-  { id: 'live', label: 'Live TV', Icon: Tv },
+const INITIAL_VISIBLE_COUNT = 24;
+const VISIBLE_BATCH_SIZE = 18;
+const WATCHLIST_EPG_TIMEOUT_MS = 8000;
+
+const WATCHLIST_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'movie', label: 'Movies' },
+  { id: 'series', label: 'Series' },
+  { id: 'live', label: 'Live TV' },
 ];
 
-const FAVORITE_SECTIONS = [
-  { id: 'movie', title: 'Movies', empty: 'No saved movies yet.', Icon: Film },
-  { id: 'series', title: 'TV Series', empty: 'No saved TV series yet.', Icon: ListVideo },
-  { id: 'live', title: 'Live TV', empty: 'No saved live channels yet.', Icon: Tv },
-];
+function fetchWatchlistEpgWithTimeout(item) {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error('Watchlist EPG request timed out.'));
+    }, WATCHLIST_EPG_TIMEOUT_MS);
 
-function getDisplayTitle(item) {
-  if (!item) return 'Untitled';
-  const explicitTitle = item.displayTitle || item.cleanTitle || item.metadata?.cleanTitle;
-  if (explicitTitle) return explicitTitle;
-  if (item.type === 'series') return getCleanSeriesTitle(item.seriesTitle || item.title || item.name);
-  if (item.type === 'movie') return getCleanMediaTitle(item.title || item.name);
-  return item.title || item.name || 'Untitled';
+    fetchXtreamEpg(item, 8)
+      .then(resolve)
+      .catch(reject)
+      .finally(() => window.clearTimeout(timer));
+  });
 }
 
-function getFavoriteType(item) {
-  if (item?.type === 'live') return 'live';
-  if (item?.type === 'movie') return 'movie';
-  if (item?.type === 'series' || item?.seriesTitle || item?.episodeNumber) return 'series';
-  return 'movie';
+function getTypeLabel(type) {
+  if (type === 'live') return 'Live TV';
+  if (type === 'series') return 'Series';
+  return 'Movie';
 }
 
-export default function FavoritesSection({ favorites, onPlay, onSelectMovie, onSelectSeries, onToggleFavorite, onDownload }) {
-  const [query, setQuery] = useState('');
+function getFallbackIcon(type) {
+  if (type === 'live') return Tv;
+  if (type === 'series') return ListVideo;
+  return Clapperboard;
+}
+
+function getSeriesEpisodeToPlay(item, historyEntry) {
+  if (historyEntry) {
+    const seasonNumber = Number(historyEntry.seasonNumber || historyEntry.metadata?.seasonNumber || historyEntry.metadata?.season);
+    const episodeNumber = Number(historyEntry.episodeNumber || historyEntry.metadata?.episodeNumber || historyEntry.metadata?.episode);
+    const episodes = [
+      ...(Array.isArray(item.episodes) ? item.episodes : []),
+      ...((Array.isArray(item.versions) ? item.versions : []).flatMap((version) => version.episodes || [])),
+    ];
+    const matchingEpisode = episodes.find((episode) => (
+      episode?.streamUrl &&
+      Number(episode.seasonNumber) === seasonNumber &&
+      Number(episode.episodeNumber) === episodeNumber
+    ));
+
+    return {
+      ...(matchingEpisode || {}),
+      ...item,
+      ...historyEntry,
+      id: historyEntry.stableItemId || historyEntry.id || matchingEpisode?.id || item.id,
+      type: 'series',
+      mediaType: 'episode',
+      _watchlistReturnSection: 'favorites',
+      seriesId: historyEntry.seriesId || item.id,
+      seriesTitle: historyEntry.seriesTitle || item.title,
+      sourceSeries: item,
+      streamUrl: historyEntry.streamUrl || matchingEpisode?.streamUrl || '',
+      coverUrl: historyEntry.coverUrl || matchingEpisode?.coverUrl || item.coverUrl,
+      posterUrl: historyEntry.posterUrl || matchingEpisode?.posterUrl || item.posterUrl,
+      logoUrl: historyEntry.logoUrl || matchingEpisode?.logoUrl || item.logoUrl,
+    };
+  }
+
+  const episodes = [
+    ...(Array.isArray(item.episodes) ? item.episodes : []),
+    ...((Array.isArray(item.versions) ? item.versions : []).flatMap((version) => version.episodes || [])),
+  ];
+  const firstPlayableEpisode = episodes.find((episode) => episode?.streamUrl);
+  return firstPlayableEpisode
+    ? {
+        ...firstPlayableEpisode,
+        type: 'series',
+        mediaType: 'episode',
+        _watchlistReturnSection: 'favorites',
+        seriesId: item.id,
+        seriesTitle: item.title,
+        sourceSeries: item,
+        coverUrl: firstPlayableEpisode.coverUrl || item.coverUrl,
+        posterUrl: firstPlayableEpisode.posterUrl || item.posterUrl,
+        logoUrl: firstPlayableEpisode.logoUrl || item.logoUrl,
+      }
+    : null;
+}
+
+const WatchlistArtwork = memo(function WatchlistArtwork({ item }) {
+  const artworkUrl = getWatchlistArtworkUrl(item);
+  const type = getWatchlistType(item);
+  const FallbackIcon = getFallbackIcon(type);
+  const [src, setSrc] = useState(() => (isAssetUrlFailed(artworkUrl) ? '' : getCachedAssetUrl(artworkUrl)));
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!artworkUrl || isAssetUrlFailed(artworkUrl)) {
+      setSrc('');
+      return () => { cancelled = true; };
+    }
+    setSrc(getCachedAssetUrl(artworkUrl));
+    proxifyAssetUrl(artworkUrl)
+      .then((nextUrl) => { if (!cancelled) setSrc(nextUrl || artworkUrl); })
+      .catch(() => { if (!cancelled) setSrc(artworkUrl); });
+    return () => { cancelled = true; };
+  }, [artworkUrl]);
+
+  if (!src) {
+    return (
+      <span className="watchlist-artwork-fallback">
+        <FallbackIcon size={28} />
+        {type === 'live' ? <small>LIVE</small> : null}
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      onError={() => {
+        markAssetUrlFailed(artworkUrl);
+        setSrc('');
+      }}
+    />
+  );
+});
+
+function WatchlistCard({
+  item,
+  historyEntry,
+  epgProgrammes,
+  epgLoading,
+  now,
+  editMode,
+  onOpen,
+  onPlay,
+  onRemove,
+}) {
+  const type = getWatchlistType(item);
+  const title = getWatchlistTitle(item);
+  const titleDirection = type === 'series' ? getSeriesTextDirection(title) : 'ltr';
+  const typeLabel = getTypeLabel(type);
+  const category = getWatchlistCategory(item);
+  const year = getWatchlistYear(item);
+  const rating = getWatchlistRating(item);
+  const duration = formatWatchlistDuration(getWatchlistDurationSeconds(item));
+  const progressLabel = getWatchlistProgressLabel(historyEntry, item);
+  const progressPercent = getWatchlistProgressPercent(historyEntry, item);
+  const seriesProgress = getWatchlistSeriesProgress(historyEntry);
+  const epg = getWatchlistEpg(item, epgProgrammes, now);
+  const hasPlayableSeriesEpisode = type === 'series' && Boolean(getSeriesEpisodeToPlay(item, historyEntry));
+  const actionLabel = type === 'live'
+    ? 'Watch'
+    : progressLabel
+      ? 'Resume'
+      : type === 'series' && !hasPlayableSeriesEpisode
+        ? 'Open'
+        : 'Play';
+
+  const handlePlay = () => {
+    if (type === 'movie') {
+      if (item.streamUrl) onPlay({ ...item, _watchlistReturnSection: 'favorites' });
+      else onOpen(item);
+      return;
+    }
+    if (type === 'series') {
+      const episode = getSeriesEpisodeToPlay(item, historyEntry);
+      if (episode) onPlay(episode);
+      else onOpen(item);
+      return;
+    }
+    onPlay({ ...item, _liveSelectionSource: 'favorites', _watchlistReturnSection: 'favorites' });
+  };
+
+  return (
+    <article className={`watchlist-card watchlist-card--${type}`}>
+      <button type="button" className="watchlist-card-art" onClick={() => onOpen(item)} aria-label={`Open ${title}`}>
+        <WatchlistArtwork item={item} />
+        <span className="watchlist-card-art-shade" aria-hidden="true" />
+        <span className="watchlist-card-type">{type === 'live' ? <Radio size={11} /> : null}{typeLabel}</span>
+        {progressPercent ? (
+          <span className="watchlist-art-progress" aria-label={`${Math.round(progressPercent)} percent watched`}>
+            <i style={{ width: `${progressPercent}%` }} />
+          </span>
+        ) : null}
+      </button>
+
+      <div className="watchlist-card-content">
+        <div className="watchlist-card-heading">
+          <div className="watchlist-card-title-row">
+            <h2 dir={titleDirection}>{title}</h2>
+            {type === 'live' ? <span className="watchlist-live-state"><span /> LIVE</span> : null}
+          </div>
+          <p className="watchlist-card-meta">
+            {[category, year, duration].filter(Boolean).map((value, index) => <span key={`${value}-${index}`}>{value}</span>)}
+            {rating ? <span className="watchlist-card-rating"><Star size={12} fill="currentColor" /> {rating}</span> : null}
+          </p>
+        </div>
+
+        {type === 'live' ? (
+          <div className="watchlist-live-programme">
+            <div>
+              <small>NOW</small>
+              <strong>{epg.current?.title || (epgLoading ? 'Loading programme guide…' : 'Programme information unavailable')}</strong>
+            </div>
+            {epg.current ? (
+              <>
+                <span>{formatEpgTimeRange(epg.current)}</span>
+                {Number.isFinite(epg.progress) ? (
+                  <span className="watchlist-epg-progress" aria-label={`${Math.round(epg.progress)} percent through current programme`}>
+                    <i style={{ width: `${epg.progress}%` }} />
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <span className="watchlist-muted-status">Live playback remains available without programme data.</span>
+            )}
+          </div>
+        ) : (
+          <div className="watchlist-progress-summary">
+            <span>{type === 'series' && seriesProgress ? seriesProgress : progressLabel || 'Saved to Watchlist'}</span>
+            {progressPercent ? <span>{Math.round(progressPercent)}%</span> : null}
+          </div>
+        )}
+
+        <div className="watchlist-card-actions">
+          <button type="button" className="watchlist-play" onClick={handlePlay}>
+            <Play size={14} fill="currentColor" />
+            <span>{actionLabel}</span>
+          </button>
+          {editMode ? (
+            <button type="button" className="watchlist-remove" onClick={() => onRemove(item)} aria-label={`Remove ${title} from Watchlist`}>
+              <Trash2 size={15} />
+              <span>Remove</span>
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export default function FavoritesSection({
+  favorites = [],
+  history = [],
+  onPlay,
+  onSelectMovie,
+  onSelectSeries,
+  onToggleFavorite,
+  onBrowse,
+}) {
   const [activeFilter, setActiveFilter] = useState('all');
-  const favoriteKeys = useMemo(() => new Set(favorites.map((item) => getFavoriteKey(item)).filter(Boolean)), [favorites]);
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
+  const [editMode, setEditMode] = useState(false);
+  const [epgByKey, setEpgByKey] = useState({});
+  const [epgLoadingKeys, setEpgLoadingKeys] = useState({});
+  const epgByKeyRef = useRef({});
+  const epgLoadingKeysRef = useRef({});
+  const [now, setNow] = useState(() => Date.now());
 
-  const countsByType = useMemo(() => favorites.reduce(
-    (counts, item) => ({
-      ...counts,
-      [getFavoriteType(item)]: (counts[getFavoriteType(item)] || 0) + 1,
-      all: counts.all + 1,
-    }),
-    { all: 0, movie: 0, series: 0, live: 0 },
-  ), [favorites]);
+  const normalizedFavorites = useMemo(() => dedupeWatchlistItems(favorites), [favorites]);
+  const countsByType = useMemo(() => normalizedFavorites.reduce((counts, item) => {
+    const type = getWatchlistType(item);
+    counts.all += 1;
+    counts[type] += 1;
+    return counts;
+  }, { all: 0, movie: 0, series: 0, live: 0 }), [normalizedFavorites]);
 
-  const filteredFavorites = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
-    return favorites.filter((item) => {
-      const favoriteType = getFavoriteType(item);
-      if (activeFilter !== 'all' && favoriteType !== activeFilter) return false;
-      if (!normalizedQuery) return true;
-      return getDisplayTitle(item).toLowerCase().includes(normalizedQuery);
-    });
-  }, [activeFilter, favorites, query]);
+  const filteredFavorites = useMemo(() => (
+    activeFilter === 'all'
+      ? normalizedFavorites
+      : normalizedFavorites.filter((item) => getWatchlistType(item) === activeFilter)
+  ), [activeFilter, normalizedFavorites]);
+  const visibleFavorites = useMemo(() => filteredFavorites.slice(0, visibleCount), [filteredFavorites, visibleCount]);
+  const historyByFavorite = useMemo(
+    () => new Map(visibleFavorites.map((item) => [getWatchlistItemKey(item), resolveWatchlistProgress(item, history)])),
+    [history, visibleFavorites],
+  );
 
-  const sectionedFavorites = useMemo(() => FAVORITE_SECTIONS.map((section) => ({
-    ...section,
-    items: filteredFavorites.filter((item) => getFavoriteType(item) === section.id),
-  })), [filteredFavorites]);
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_COUNT);
+  }, [activeFilter]);
 
-  const hasSearchQuery = Boolean(query.trim());
-  const shouldShowSectionStack = Boolean(filteredFavorites.length) || (activeFilter !== 'all' && favorites.length && !hasSearchQuery);
+  useEffect(() => {
+    if (!visibleFavorites.some((item) => getWatchlistType(item) === 'live')) return undefined;
+    const intervalId = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(intervalId);
+  }, [visibleFavorites]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const pendingItems = visibleFavorites
+      .filter((item) => getWatchlistType(item) === 'live')
+      .filter((item) => {
+        const key = getWatchlistItemKey(item);
+        const metadata = item.metadata || {};
+        const hasEmbeddedProgramme = Boolean(metadata.epgNow || metadata.epgNext || metadata.epgProgrammes?.length);
+        return key && !hasEmbeddedProgramme && !epgByKeyRef.current[key] && !epgLoadingKeysRef.current[key] && metadata.xtream && metadata.xtreamId;
+      })
+      .slice(0, 12);
+    if (!pendingItems.length) return () => { cancelled = true; };
+
+    for (const item of pendingItems) {
+      epgLoadingKeysRef.current[getWatchlistItemKey(item)] = true;
+    }
+    setEpgLoadingKeys((current) => ({
+      ...current,
+      ...Object.fromEntries(pendingItems.map((item) => [getWatchlistItemKey(item), true])),
+    }));
+
+    let cursor = 0;
+    const loadNext = async () => {
+      while (!cancelled) {
+        const item = pendingItems[cursor];
+        cursor += 1;
+        if (!item) return;
+        const key = getWatchlistItemKey(item);
+        try {
+          const programmes = await fetchWatchlistEpgWithTimeout(item);
+          epgByKeyRef.current[key] = programmes;
+          if (!cancelled) setEpgByKey((current) => ({ ...current, [key]: programmes }));
+        } catch {
+          epgByKeyRef.current[key] = [];
+          if (!cancelled) setEpgByKey((current) => ({ ...current, [key]: [] }));
+        } finally {
+          delete epgLoadingKeysRef.current[key];
+          if (!cancelled) setEpgLoadingKeys((current) => ({ ...current, [key]: false }));
+        }
+      }
+    };
+
+    Promise.all([loadNext(), loadNext(), loadNext()]);
+    return () => { cancelled = true; };
+  }, [visibleFavorites]);
 
   function openFavorite(item) {
-    if (item.type === 'movie') {
-      onSelectMovie(item);
-      return;
-    }
-    if (item.type === 'series' && !item.streamUrl) {
-      onSelectSeries(item);
-      return;
-    }
-    onPlay(item.type === 'live' ? { ...item, _liveSelectionSource: 'favorites' } : item);
+    const type = getWatchlistType(item);
+    if (type === 'movie') return onSelectMovie(item);
+    if (type === 'series') return onSelectSeries(item);
+    return onPlay({ ...item, _liveSelectionSource: 'favorites' });
+  }
+
+  function removeFavorite(item) {
+    onToggleFavorite(item);
   }
 
   return (
     <motion.section
-      className="favorites-section"
-      initial={{ opacity: 0, y: 18 }}
+      className="watchlist-page"
+      initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.25, ease: 'easeOut' }}
+      transition={{ duration: 0.22, ease: 'easeOut' }}
     >
-      <header className="library-header">
-        <div>
-          <span className="eyebrow"><Heart size={15} /> Favorites</span>
-          <h1>Favorites</h1>
+      <header className="watchlist-header">
+        <div className="watchlist-heading">
+          <span className="watchlist-kicker"><Bookmark size={14} fill="currentColor" /> My collection</span>
+          <h1>Watchlist</h1>
+          <p>Keep your saved Movies, Series and Live TV close at hand.</p>
         </div>
-        <span>{filteredFavorites.length} of {favorites.length} saved</span>
+        {normalizedFavorites.length ? (
+          <button
+            type="button"
+            className={editMode ? 'watchlist-edit active' : 'watchlist-edit'}
+            onClick={() => setEditMode((current) => !current)}
+            aria-pressed={editMode}
+          >
+            {editMode ? 'Done' : 'Edit'}
+          </button>
+        ) : null}
       </header>
 
-      <label className="library-search">
-        <Search size={18} />
-        <input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search favorites by title"
-          type="search"
-        />
-      </label>
+      <div className="watchlist-summary-bar">
+        <span><Heart size={13} fill="currentColor" /> {countsByType.all} saved</span>
+        <span>Updated instantly when you save or remove a title.</span>
+      </div>
 
-      <div className="favorites-filter-tabs" role="tablist" aria-label="Filter My List">
-        {FAVORITE_FILTERS.map(({ id, label, Icon }) => (
+      <div className="watchlist-tabs" role="tablist" aria-label="Watchlist content type">
+        {WATCHLIST_FILTERS.map(({ id, label }) => (
           <button
             key={id}
             type="button"
@@ -113,57 +424,55 @@ export default function FavoritesSection({ favorites, onPlay, onSelectMovie, onS
             role="tab"
             aria-selected={activeFilter === id}
           >
-            <Icon size={16} />
             <span>{label}</span>
-            <b>{countsByType[id] || 0}</b>
+            <b aria-label={`${countsByType[id]} items`}>{countsByType[id]}</b>
           </button>
         ))}
       </div>
 
-      {shouldShowSectionStack ? (
-        <div className="favorites-section-stack">
-          {sectionedFavorites.map((section) => {
-            if (!section.items.length && activeFilter === 'all') return null;
-            if (activeFilter !== 'all' && section.id !== activeFilter) return null;
-
-            return (
-              <section className="favorites-type-section" key={section.id}>
-                <div className="favorites-type-heading">
-                  <h2>{section.title}</h2>
-                  <span>{section.items.length} saved</span>
-                </div>
-                {section.items.length ? (
-                  <div className="library-grid favorites-grid">
-                    {section.items.map((item) => (
-                      <MediaCard
-                        key={getFavoriteKey(item) || item.id}
-                        item={item}
-                        onPlay={openFavorite}
-                        isFavorite={favoriteKeys.has(getFavoriteKey(item))}
-                        onToggleFavorite={onToggleFavorite}
-                        onDownload={onDownload}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <div className="favorites-empty-small">
-                    <section.Icon size={22} />
-                    <span>{section.empty}</span>
-                  </div>
-                )}
-              </section>
-            );
-          })}
-        </div>
+      {filteredFavorites.length ? (
+        <>
+          <div className="watchlist-grid" aria-live="polite">
+            {visibleFavorites.map((item) => {
+              const key = getWatchlistItemKey(item);
+              return (
+                <WatchlistCard
+                  key={key}
+                  item={item}
+                  historyEntry={historyByFavorite.get(key)}
+                  epgProgrammes={epgByKey[key]}
+                  epgLoading={Boolean(epgLoadingKeys[key])}
+                  now={now}
+                  editMode={editMode}
+                  onOpen={openFavorite}
+                  onPlay={onPlay}
+                  onRemove={removeFavorite}
+                />
+              );
+            })}
+          </div>
+          {visibleCount < filteredFavorites.length ? (
+            <button type="button" className="watchlist-load-more" onClick={() => setVisibleCount((count) => count + VISIBLE_BATCH_SIZE)}>
+              Show more <span>{(filteredFavorites.length - visibleFavorites.length).toLocaleString()} remaining</span>
+            </button>
+          ) : null}
+        </>
       ) : (
-        <div className="empty-state-card">
-          <Heart size={34} />
-          <h2>{favorites.length ? 'Nothing here' : 'Your list is empty'}</h2>
+        <div className="watchlist-empty">
+          <span className="watchlist-empty-icon"><Heart size={28} /></span>
+          <span className="watchlist-empty-eyebrow">Your saved collection</span>
+          <h2>{normalizedFavorites.length ? `No ${WATCHLIST_FILTERS.find((filter) => filter.id === activeFilter)?.label} saved` : 'Your Watchlist is ready for you'}</h2>
           <p>
-            {favorites.length
-              ? 'No saved items match this filter.'
-              : 'Use the heart button on a movie, series, or channel to save it here for quick access.'}
+            {normalizedFavorites.length
+              ? 'Choose another category or save more titles while browsing.'
+              : 'Saved Movies, Series and Live TV will appear here as you build your collection.'}
           </p>
+          {onBrowse ? (
+            <button type="button" className="watchlist-browse-button" onClick={onBrowse}>
+              <Film size={15} />
+              Browse library
+            </button>
+          ) : null}
         </div>
       )}
     </motion.section>

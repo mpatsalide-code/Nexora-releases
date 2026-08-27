@@ -1,4 +1,5 @@
 import iptvPlaylistParser from 'iptv-playlist-parser';
+import { getMediaEpgWindow } from './epgService.js';
 
 const M3U_ATTRIBUTE_PATTERN = /([a-zA-Z0-9-_]+)\s*=\s*("[^"]*"|'[^']*'|[^\s]*)/g;
 const DEFAULT_PROXY_ORIGIN = 'http://127.0.0.1:4873';
@@ -579,6 +580,109 @@ function stripEpisodePattern(value) {
     .replace(/\bSeason\s*\d{1,2}\s*Episode\s*\d{1,3}\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function getPlaylistSourceSummary(playlist = {}, now = Date.now()) {
+  const items = Array.isArray(playlist.items) ? playlist.items : [];
+  const counts = {
+    live: 0,
+    movie: 0,
+    series: 0,
+    total: items.length,
+  };
+  let epgReady = false;
+  let epgStale = false;
+  let epgMappedChannels = 0;
+  let epgOnDemandChannels = 0;
+
+  for (const item of items) {
+    if (item?.type === 'movie') {
+      counts.movie += 1;
+      continue;
+    }
+    if (item?.type === 'series') {
+      counts.series += 1;
+      continue;
+    }
+    if (item?.type !== 'live') continue;
+
+    counts.live += 1;
+    const metadata = item.metadata || {};
+    const hasMapping = Boolean(metadata.epgChannelId || metadata.tvgId);
+    const hasOnDemandEpg = Boolean(metadata.xtream && metadata.xtreamId);
+    const hasCachedEpg = Boolean(
+      metadata.epgNow ||
+      metadata.epgNext ||
+      (Array.isArray(metadata.epgProgrammes) && metadata.epgProgrammes.length),
+    );
+
+    if (hasMapping) epgMappedChannels += 1;
+    if (hasOnDemandEpg) epgOnDemandChannels += 1;
+
+    if (hasCachedEpg && !epgReady) {
+      const epgWindow = getMediaEpgWindow(item, [], now);
+      if (epgWindow.current || epgWindow.next) epgReady = true;
+      else if (epgWindow.state === 'stale') epgStale = true;
+    }
+  }
+
+  const accountStatus = String(playlist.accountInfo?.user_info?.status || '').trim();
+  const normalizedAccountStatus = accountStatus.toLowerCase();
+  const connectionState = normalizedAccountStatus && !['active', 'enabled', 'true'].includes(normalizedAccountStatus)
+    ? 'attention'
+    : counts.total > 0
+      ? 'connected'
+      : 'empty';
+
+  let epg = {
+    state: 'not-applicable',
+    label: 'No live channels',
+    detail: 'This source does not currently contain Live TV channels.',
+  };
+  if (counts.live > 0 && epgReady) {
+    epg = {
+      state: 'ready',
+      label: 'EPG available',
+      detail: 'Current or upcoming programme data is already cached for this source.',
+    };
+  } else if (counts.live > 0 && epgStale) {
+    epg = {
+      state: 'stale',
+      label: 'EPG data is stale',
+      detail: 'The existing guide data has ended and will be refreshed through the current guide flow.',
+    };
+  } else if (counts.live > 0 && epgMappedChannels > 0) {
+    epg = {
+      state: 'mapped',
+      label: 'EPG mapping found',
+      detail: `${epgMappedChannels.toLocaleString()} live ${epgMappedChannels === 1 ? 'channel has' : 'channels have'} an existing guide mapping.`,
+    };
+  } else if (counts.live > 0 && epgOnDemandChannels > 0) {
+    epg = {
+      state: 'on-demand',
+      label: 'EPG available on demand',
+      detail: 'Programme data is requested through the existing Xtream guide cache when a channel is selected.',
+    };
+  } else if (counts.live > 0) {
+    epg = {
+      state: 'unavailable',
+      label: 'No EPG data detected',
+      detail: 'Live playback remains available without programme information.',
+    };
+  }
+
+  return {
+    counts,
+    connection: {
+      state: connectionState,
+      label: accountStatus || (counts.total > 0 ? 'Connected' : 'No catalog loaded'),
+    },
+    epg,
+    refreshable: Boolean(
+      playlist.sourceType === 'xtream' ||
+      playlist.sourceUrl,
+    ),
+  };
 }
 
 function deriveEpisodeTitle({ rawTitle, cleanedTitle, seriesTitle, seasonNumber, episodeNumber, explicitEpisodeTitle }) {

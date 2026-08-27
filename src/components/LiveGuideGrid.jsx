@@ -1,12 +1,12 @@
 import { ChevronLeft, ChevronRight, Locate } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { fetchXtreamEpg } from '../services/xtreamService.js';
 import { getCachedAssetUrl, isAssetUrlFailed, markAssetUrlFailed, proxifyAssetUrl } from '../services/proxyClient.js';
 
 const PIXELS_PER_MINUTE = 4;
 const DAY_WIDTH_PX = 24 * 60 * PIXELS_PER_MINUTE;
-const INITIAL_ROW_COUNT = 30;
-const ROW_BATCH_SIZE = 30;
+const GUIDE_ROW_HEIGHT = 56;
 const MAX_DAYS_FORWARD = 3;
 const XTREAM_FETCH_CONCURRENCY = 4;
 
@@ -77,23 +77,28 @@ const ChannelArtwork = memo(function ChannelArtwork({ item }) {
 
 function LiveGuideGrid({ items, onPlay }) {
   const [dayOffset, setDayOffset] = useState(0);
-  const [visibleRowCount, setVisibleRowCount] = useState(INITIAL_ROW_COUNT);
   const [xtreamProgrammes, setXtreamProgrammes] = useState({});
+  const guideScrollRef = useRef(null);
   const timelineScrollRef = useRef(null);
   const fetchedIdsRef = useRef(new Set());
-
-  useEffect(() => {
-    setVisibleRowCount(INITIAL_ROW_COUNT);
-  }, [items]);
 
   const dayOrigin = useMemo(() => startOfDay(Date.now()) + dayOffset * 24 * 60 * 60 * 1000, [dayOffset]);
   const dayEnd = dayOrigin + 24 * 60 * 60 * 1000;
 
-  const visibleItems = useMemo(() => items.slice(0, visibleRowCount), [items, visibleRowCount]);
-  const hasMoreItems = visibleRowCount < items.length;
+  const rowVirtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => guideScrollRef.current,
+    estimateSize: () => GUIDE_ROW_HEIGHT,
+    overscan: 8,
+  });
+  const virtualRows = rowVirtualizer.getVirtualItems();
+  const virtualItems = useMemo(
+    () => virtualRows.map((row) => items[row.index]).filter(Boolean),
+    [items, virtualRows],
+  );
 
   useEffect(() => {
-    const jobs = visibleItems
+    const jobs = virtualItems
       .filter((item) => !item.metadata?.epgProgrammes && item.metadata?.xtream && !fetchedIdsRef.current.has(item.id))
       .map((item) => async () => {
         fetchedIdsRef.current.add(item.id);
@@ -105,7 +110,7 @@ function LiveGuideGrid({ items, onPlay }) {
         }
       });
     if (jobs.length) runWithConcurrencyLimit(jobs, XTREAM_FETCH_CONCURRENCY);
-  }, [visibleItems]);
+  }, [virtualItems]);
 
   const scrollToNow = useCallback((behavior = 'smooth') => {
     const el = timelineScrollRef.current;
@@ -141,18 +146,27 @@ function LiveGuideGrid({ items, onPlay }) {
         </button>
       </div>
 
-      <div className="live-guide-body">
-        <div className="live-guide-channel-column">
+      <div className="live-guide-body" ref={guideScrollRef}>
+        <div className="live-guide-channel-column" style={{ height: rowVirtualizer.getTotalSize() + 34 }}>
           <div className="live-guide-ruler-spacer" />
-          {visibleItems.map((item) => (
-            <button type="button" key={item.id} className="live-guide-channel-cell" onClick={() => onPlay(item)}>
+          {virtualRows.map((virtualRow) => {
+            const item = items[virtualRow.index];
+            return item ? (
+            <button
+              type="button"
+              key={item.id}
+              className="live-guide-channel-cell"
+              style={{ transform: `translateY(${virtualRow.start + 34}px)` }}
+              onClick={() => onPlay(item)}
+            >
               <ChannelArtwork item={item} />
               <span>{item.title}</span>
             </button>
-          ))}
+            ) : null;
+          })}
         </div>
 
-        <div className="live-guide-timeline-scroll" ref={timelineScrollRef}>
+        <div className="live-guide-timeline-scroll" ref={timelineScrollRef} style={{ height: rowVirtualizer.getTotalSize() + 34 }}>
           <div className="live-guide-ruler" style={{ width: DAY_WIDTH_PX }}>
             {hourMarks.map((hour) => (
               <div key={hour} className="live-guide-hour-mark" style={{ left: hour * 60 * PIXELS_PER_MINUTE }}>
@@ -162,7 +176,9 @@ function LiveGuideGrid({ items, onPlay }) {
             {nowLinePosition >= 0 ? <div className="live-guide-now-line" style={{ left: nowLinePosition }} /> : null}
           </div>
 
-          {visibleItems.map((item) => {
+          {virtualRows.map((virtualRow) => {
+            const item = items[virtualRow.index];
+            if (!item) return null;
             const programmes = item.metadata?.epgProgrammes || xtreamProgrammes[item.id];
             const rowBlocks = (programmes || [])
               .map((programme) => {
@@ -177,7 +193,11 @@ function LiveGuideGrid({ items, onPlay }) {
               .filter((block) => Number.isFinite(block.start) && Number.isFinite(block.stop) && block.stop > dayOrigin && block.start < dayEnd);
 
             return (
-              <div key={item.id} className="live-guide-timeline-row" style={{ width: DAY_WIDTH_PX }}>
+              <div
+                key={item.id}
+                className="live-guide-timeline-row"
+                style={{ width: DAY_WIDTH_PX, transform: `translateY(${virtualRow.start + 34}px)` }}
+              >
                 {nowLinePosition >= 0 ? <div className="live-guide-now-line" style={{ left: nowLinePosition }} /> : null}
                 {rowBlocks.length ? rowBlocks.map((block) => {
                   const clampedStart = Math.max(block.start, dayOrigin);
@@ -207,13 +227,6 @@ function LiveGuideGrid({ items, onPlay }) {
           })}
         </div>
       </div>
-
-      {hasMoreItems ? (
-        <button type="button" className="library-load-more" onClick={() => setVisibleRowCount((current) => current + ROW_BATCH_SIZE)}>
-          Show more channels
-          <span>{visibleItems.length} of {items.length}</span>
-        </button>
-      ) : null}
     </div>
   );
 }

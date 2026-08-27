@@ -533,6 +533,20 @@ export async function saveUserData(nextData) {
   return normalized;
 }
 
+// Catalog/source mutations have their own Electron channel so a refresh does
+// not sanitize, clone, and return the entire cache multiple times in the
+// renderer. The main process still validates and compacts the catalog before
+// its atomic encrypted write. Browser-only fallback preserves the old path.
+export async function savePlaylistsData(nextData) {
+  const playlists = Array.isArray(nextData?.playlists) ? nextData.playlists : [];
+
+  if (window.nexora?.cacheSetPlaylists) {
+    return window.nexora.cacheSetPlaylists(playlists);
+  }
+
+  return saveUserData(nextData);
+}
+
 export async function saveSettingsData(settings) {
   if (window.nexora?.cacheSetSettings) {
     return window.nexora.cacheSetSettings(settings);
@@ -717,6 +731,27 @@ function getStableHistoryItemId(item = {}, historyKey = '') {
   return String(item.stableItemId || item.id || item.streamId || item.metadata?.xtreamEpisodeId || item.metadata?.xtreamId || historyKey || '').trim();
 }
 
+function getProviderSeriesIdentity(item = {}) {
+  const metadata = item.metadata || {};
+  return String(
+    item.providerSeriesId ||
+    metadata.providerSeriesId ||
+    metadata.xtreamSeriesId ||
+    (['series', 'seriesEpisode'].includes(metadata.xtreamType) ? metadata.xtreamId : '') ||
+    '',
+  ).trim();
+}
+
+function getProviderEpisodeIdentity(item = {}) {
+  const metadata = item.metadata || {};
+  return String(
+    item.providerEpisodeId ||
+    metadata.providerEpisodeId ||
+    metadata.xtreamEpisodeId ||
+    '',
+  ).trim();
+}
+
 function historyKeyMatchesMediaType(historyKey = '', mediaType = '') {
   if (!historyKey) return false;
   if (mediaType === 'movie') return historyKey.startsWith('movie:');
@@ -751,6 +786,11 @@ export function getHistoryFamilyKey(item = {}) {
   const serviceKey = getMediaFamilyKey(item);
   if (serviceKey && serviceKey !== 'untitled') return serviceKey;
 
+  const providerSeriesIdentity = getProviderSeriesIdentity(item);
+  if (providerSeriesIdentity && ['series', 'episode'].includes(getHistoryMediaType(item))) {
+    return `provider-${slugifyHistoryKey(providerSeriesIdentity)}`;
+  }
+
   const candidates = [
     item.cleanTitle,
     item.displayTitle,
@@ -782,6 +822,8 @@ export function getHistoryKey(item = {}) {
   if (item.historyKey && historyKeyMatchesMediaType(String(item.historyKey), mediaType)) return String(item.historyKey);
 
   if (mediaType === 'episode' || mediaType === 'series') {
+    const providerSeriesIdentity = getProviderSeriesIdentity(item);
+    const providerEpisodeIdentity = getProviderEpisodeIdentity(item);
     const familyKey = getHistoryFamilyKey({
       ...item,
       type: 'series',
@@ -789,6 +831,11 @@ export function getHistoryKey(item = {}) {
     });
     const seasonNumber = getEpisodeNumber(item.seasonNumber || item.metadata?.seasonNumber || item.metadata?.season);
     const episodeNumber = getEpisodeNumber(item.episodeNumber || item.metadata?.episodeNumber || item.metadata?.episode);
+    if (familyKey.startsWith('provider-') && providerSeriesIdentity && providerEpisodeIdentity && seasonNumber && episodeNumber) {
+      // Keep old imported Xtream history resolvable while new records gain a
+      // provider-backed identity. Existing entries still win via historyKey.
+      return `series:xtream-${slugifyHistoryKey(providerSeriesIdentity)}-episode-${slugifyHistoryKey(providerEpisodeIdentity)}:s${seasonNumber}:e${episodeNumber}`;
+    }
     if (familyKey && seasonNumber && episodeNumber) {
       return `series:${familyKey}:s${seasonNumber}:e${episodeNumber}`;
     }
@@ -813,6 +860,7 @@ export function getHistoryKey(item = {}) {
 export function isUnfinishedProgress(item = {}) {
   if (!item || getHistoryMediaType(item) === 'live') return false;
   if (item.playbackStarted !== true) return false;
+  if (item.completed === true) return false;
   const progressSeconds = Number(item.progressSeconds || 0);
   const durationSeconds = Number(item.durationSeconds || item.duration || 0);
   if (!Number.isFinite(progressSeconds) || progressSeconds <= 3) return false;
@@ -838,10 +886,6 @@ export function upsertHistory(history, item, progressSeconds = 0, durationSecond
     );
   };
 
-  if (completedEntry) {
-    return currentHistory.filter((entry) => !matchesEntry(entry));
-  }
-
   const nextEntry = {
     ...compactMediaItem(item),
     historyKey,
@@ -851,6 +895,7 @@ export function upsertHistory(history, item, progressSeconds = 0, durationSecond
     seasonNumber: seasonNumber || item.seasonNumber,
     episodeNumber: episodeNumber || item.episodeNumber,
     playbackStarted: true,
+    completed: completedEntry,
     playbackStartedAt: item.playbackStartedAt || new Date().toISOString(),
     progressSeconds,
     durationSeconds,
@@ -862,6 +907,16 @@ export function upsertHistory(history, item, progressSeconds = 0, durationSecond
 
 export function removeHistoryItem(history, itemIdOrKey) {
   return (Array.isArray(history) ? history : []).filter((entry) => entry.id !== itemIdOrKey && getHistoryKey(entry) !== itemIdOrKey);
+}
+
+export function removePlaylistFromUserData(data = {}, playlistId) {
+  const playlists = Array.isArray(data.playlists) ? data.playlists : [];
+  const nextPlaylists = playlists.filter((playlist) => playlist.id !== playlistId);
+  if (nextPlaylists.length === playlists.length) return data;
+  return {
+    ...data,
+    playlists: nextPlaylists,
+  };
 }
 
 export function upsertDownload(downloads, record) {

@@ -1,6 +1,4 @@
 import Hls from 'hls.js';
-import dashjs from 'dashjs';
-import mpegts from 'mpegts.js';
 import {
   Captions,
   CheckCircle2,
@@ -8,25 +6,40 @@ import {
   Cast,
   Download,
   Expand,
+  Gauge,
   Info,
   Languages,
   MoreVertical,
   Pause,
   Play,
-  RotateCcw,
+  Plus,
   RotateCw,
   Settings as SettingsIcon,
-  SkipBack,
-  SkipForward,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import NexoraLogo from '../components/NexoraLogo.jsx';
+import PremiumUpgradeModal from '../components/PremiumUpgradeModal.jsx';
 import { usePlayerControls } from '../hooks/usePlayerControls.js';
+import {
+  classifyPlaybackHealth,
+  getEpisodeProgressPercent,
+  getImmediateControlFeedback,
+  getMediaDuration,
+  getPlayerControlAvailability,
+  getPlayerDuration,
+  getPlayerSeasonNumbers,
+  getSeekTarget,
+  getTimelinePointerTarget,
+  shouldShowTerminalPlaybackError,
+  shouldShowSeriesQueue,
+  shouldHoldPlayerControls,
+  TV_MODE_RELEASE_ENABLED,
+} from './playerUiModel.js';
+import { createLatestSeekIntent } from './transcodeSeekIntent.js';
 import { getProxyUrl } from '../services/playlistService.js';
-import { PREMIUM_PLANS } from '../services/premiumPlans.js';
 import { checkConnectivityNow, getIsOnline } from '../services/networkStatus.js';
 import { proxifyAssetUrl } from '../services/proxyClient.js';
 import {
@@ -37,15 +50,32 @@ import {
   getMediaVersionSelectionKey,
   getProviderMediaVersions,
 } from '../services/seriesService.js';
-import { getStoredNexoraTheme } from '../services/themeService.js';
 import { fetchXtreamEpg } from '../services/xtreamService.js';
+import { formatEpgTimeRange, getMediaEpgWindow } from '../services/epgService.js';
 import { fetchXtreamSeriesEpisodes } from '../services/xtreamService.js';
 import { getHistoryKey, hasActiveNexoraPlusPackage } from '../services/userDataService.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
+import { redactDiagnosticValue } from '../services/diagnosticRedaction.js';
+import { PlayerStateCard } from './PlayerShellState.jsx';
+import { runPlayerExitContract, waitForCleanupAcknowledgement } from './playerExitContract.js';
+import { getPlayerRecoveryModel } from './playerShellModel.js';
 
 const STREAM_PROBE_CACHE_LIMIT = 80;
 const UI_LONG_TASK_REPORT_INTERVAL_MS = 15000;
+const PLAYER_DIAGNOSTICS_ENABLED = import.meta.env.DEV;
 const streamProbeCache = new Map();
+let dashjsPromise;
+let mpegtsPromise;
+
+function loadDashjs() {
+  dashjsPromise ||= import('dashjs').then((module) => module.default || module);
+  return dashjsPromise;
+}
+
+function loadMpegts() {
+  mpegtsPromise ||= import('mpegts.js').then((module) => module.default || module);
+  return mpegtsPromise;
+}
 
 // macOS gets native AirPlay (built into WebKit/Chromium, no device list needed);
 // every other platform keeps the existing Chromecast (mDNS) implementation.
@@ -178,12 +208,7 @@ function getVideoErrorDiagnostics(error) {
 }
 
 function getRedactedHeaders(headers = {}) {
-  return Object.fromEntries(
-    Object.entries(headers).map(([name, value]) => {
-      if (/authorization|token|cookie|key|password/i.test(name)) return [name, '<redacted>'];
-      return [name, value];
-    }),
-  );
+  return redactDiagnosticValue(headers);
 }
 
 function getHlsErrorDiagnostics(data = {}) {
@@ -201,9 +226,10 @@ function getHlsErrorDiagnostics(data = {}) {
 
 function logDebugObject(level, label, payload) {
   const logger = level === 'error' ? console.error : level === 'warn' ? console.warn : console.info;
-  logger(label, payload);
+  const safePayload = redactDiagnosticValue(payload);
+  logger(label, safePayload);
   try {
-    logger(`${label}_JSON`, JSON.stringify(payload));
+    logger(`${label}_JSON`, JSON.stringify(safePayload));
   } catch {
     logger(`${label}_JSON`, 'unserializable');
   }
@@ -343,6 +369,46 @@ function getVideoQualityMetrics(video) {
       droppedFrames: null,
       corruptedFrames: null,
       droppedFrameRatio: null,
+    };
+  }
+}
+
+function sampleVideoFrameAppearance(video) {
+  if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) {
+    return { available: false, reason: 'no-video-dimensions' };
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 32;
+    canvas.height = 18;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return { available: false, reason: 'canvas-context-unavailable' };
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let luminanceTotal = 0;
+    let luminanceSquaredTotal = 0;
+    let darkPixels = 0;
+    const pixelCount = pixels.length / 4;
+    for (let index = 0; index < pixels.length; index += 4) {
+      const luminance = (pixels[index] * 0.2126) + (pixels[index + 1] * 0.7152) + (pixels[index + 2] * 0.0722);
+      luminanceTotal += luminance;
+      luminanceSquaredTotal += luminance * luminance;
+      if (luminance < 12) darkPixels += 1;
+    }
+    const meanLuminance = luminanceTotal / pixelCount;
+    const variance = Math.max(0, (luminanceSquaredTotal / pixelCount) - (meanLuminance * meanLuminance));
+    const darkPixelRatio = darkPixels / pixelCount;
+    return {
+      available: true,
+      meanLuminance: Number(meanLuminance.toFixed(2)),
+      variance: Number(variance.toFixed(2)),
+      darkPixelRatio: Number(darkPixelRatio.toFixed(4)),
+      likelyBlack: meanLuminance < 8 && variance < 18 && darkPixelRatio > 0.97,
+    };
+  } catch (error) {
+    return {
+      available: false,
+      reason: error?.name === 'SecurityError' ? 'cross-origin-frame' : 'frame-sample-failed',
     };
   }
 }
@@ -540,7 +606,7 @@ const PlayerOverlayPanel = memo(function PlayerOverlayPanel({ title, eyebrow = '
           <small>{eyebrow}</small>
           <strong>{title}</strong>
         </div>
-        <button type="button" className="player-icon-button panel-close-button" onClick={onClose} aria-label="Close player panel">
+        <button type="button" className="panel-close-button" onClick={onClose} aria-label="Close player panel" data-player-panel-autofocus>
           <X size={18} />
         </button>
       </header>
@@ -562,24 +628,6 @@ async function readCurrentSettings() {
   }
 }
 
-function hasRealNexoraPlusPackage(settings = {}) {
-  const activeStates = new Set(['active', 'trialing', 'paid', 'valid']);
-  const entitlement = String(settings.nexoraPlusEntitlement || settings.subscriptionStatus || '').toLowerCase();
-  const packageStatus = String(
-    settings.nexoraPlusPackage?.status ||
-    settings.plusPackage?.status ||
-    settings.activePackage?.status ||
-    '',
-  ).toLowerCase();
-
-  return (
-    settings.plusActive === true ||
-    settings.nexoraPlusActive === true ||
-    activeStates.has(entitlement) ||
-    activeStates.has(packageStatus)
-  );
-}
-
 function getProviderJsonErrorMessage(bodyPreview = '') {
   if (!bodyPreview) return '';
   try {
@@ -595,7 +643,7 @@ function getProviderJsonErrorMessage(bodyPreview = '') {
   return '';
 }
 
-function getSafePlaybackErrorMessage(value = '', details = {}) {
+function getSafePlaybackErrorMessage(value = '', details = {}, hasAlternateSource = true) {
   const bodyPreview = details?.bodyPreview || '';
   const contentType = String(details?.contentType || '').toLowerCase();
   const text = String(value || '').toLowerCase();
@@ -618,9 +666,15 @@ function getSafePlaybackErrorMessage(value = '', details = {}) {
   if (text.includes('non-video response') || contentType.includes('json') || contentType.startsWith('text/')) {
     return 'The provider returned a non-video response instead of media. Check account access, IP authorization, or provider limits.';
   }
-  if (text.includes('timeout') || text.includes('network')) return 'The provider did not respond quickly enough. Try again or choose another stream.';
+  if (text.includes('timeout') || text.includes('network')) {
+    return hasAlternateSource
+      ? 'The provider did not respond quickly enough. Try again or choose another stream.'
+      : 'The provider did not respond quickly enough. Retry the stream or return to details.';
+  }
   if (text.includes('codec') || text.includes('decode')) return 'This stream uses a codec Chromium cannot decode in the in-app player.';
-  return 'This stream could not be played. Try another source.';
+  return hasAlternateSource
+    ? 'This stream could not be played. Try another source.'
+    : 'This stream could not be played. Retry the stream or return to details.';
 }
 
 function EpisodeArtwork({ episode, fallbackArtwork = '' }) {
@@ -655,12 +709,18 @@ function EpisodeArtwork({ episode, fallbackArtwork = '' }) {
 const PlayerOverflowMenu = memo(function PlayerOverflowMenu({
   downloadStatus,
   onOpenPanel,
+  onOpenCast,
   onDownloadMedia,
   onRevealControls,
+  hasAudioSelection = false,
+  canDownloadMedia = false,
+  isMacPlatform = false,
   closeSignal = 0,
 }) {
   const [open, setOpen] = useState(false);
   const lastCloseSignalRef = useRef(closeSignal);
+  const wrapRef = useRef(null);
+  const toggleRef = useRef(null);
 
   useEffect(() => {
     if (lastCloseSignalRef.current === closeSignal) return;
@@ -668,25 +728,53 @@ const PlayerOverflowMenu = memo(function PlayerOverflowMenu({
     setOpen(false);
   }, [closeSignal]);
 
+  useEffect(() => {
+    if (!open) return undefined;
+    const closeMenu = (restoreFocus = false) => {
+      setOpen(false);
+      onRevealControls?.();
+      if (restoreFocus) window.requestAnimationFrame(() => toggleRef.current?.focus?.({ preventScroll: true }));
+    };
+    const handleKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+    };
+    const handlePointerDown = (event) => {
+      if (!wrapRef.current?.contains(event.target)) closeMenu(false);
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [onRevealControls, open]);
+
   function handleAction(action) {
     setOpen(false);
     if (action === 'download') {
       onDownloadMedia?.();
       return;
     }
-    onOpenPanel?.(action);
+    if (action === 'cast') {
+      onOpenCast?.(toggleRef.current);
+      return;
+    }
+    onOpenPanel?.(action, toggleRef.current);
   }
 
   return (
-    <div className="player-overflow-wrap">
+    <div className="player-overflow-wrap" ref={wrapRef}>
       <button
+        ref={toggleRef}
         type="button"
-        className="player-icon-button"
+        className={`player-icon-button more-options-toggle${open ? ' active' : ''}`}
         onClick={() => {
           setOpen((current) => !current);
           onRevealControls?.(true);
         }}
-        title="More options"
         aria-label="More player options"
         aria-expanded={open}
       >
@@ -694,30 +782,42 @@ const PlayerOverflowMenu = memo(function PlayerOverflowMenu({
       </button>
       {open ? (
         <div className="player-overflow-menu" role="menu">
-          <button type="button" role="menuitem" onClick={() => handleAction('settings')}>
-            <SettingsIcon size={16} />
-            <span>Player Settings</span>
+          <button type="button" role="menuitem" onClick={() => handleAction('cast')}>
+            <Cast size={16} />
+            <span>
+              <strong>{isMacPlatform ? 'AirPlay' : 'Cast to TV'}</strong>
+              <small>Play on another screen</small>
+            </span>
           </button>
-          <button type="button" role="menuitem" onClick={() => handleAction('audio')}>
-            <Languages size={16} />
-            <span>Audio Track</span>
-          </button>
-          <button type="button" role="menuitem" onClick={() => handleAction('subtitles')}>
-            <Captions size={16} />
-            <span>Subtitles</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => handleAction('download')}
-            disabled={downloadStatus.startsWith('Downloading')}
-          >
-            <Download size={16} />
-            <span>Download</span>
-          </button>
+          {hasAudioSelection ? (
+            <button type="button" role="menuitem" onClick={() => handleAction('audio')}>
+              <Languages size={16} />
+              <span>
+                <strong>Audio</strong>
+                <small>Track and language</small>
+              </span>
+            </button>
+          ) : null}
+          {canDownloadMedia ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => handleAction('download')}
+              disabled={downloadStatus.startsWith('Downloading')}
+            >
+              <Download size={16} />
+              <span>
+                <strong>Download</strong>
+                <small>Save for offline</small>
+              </span>
+            </button>
+          ) : null}
           <button type="button" role="menuitem" onClick={() => handleAction('info')}>
             <Info size={16} />
-            <span>Stream Info</span>
+            <span>
+              <strong>Stream Details</strong>
+              <small>Quality, tracks, and version</small>
+            </span>
           </button>
         </div>
       ) : null}
@@ -731,27 +831,44 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
   isLive = false,
   bufferedEnd = 0,
   downloadStatus = '',
-  hasEpisodeNavigation = false,
-  previousSeasonEpisode = null,
-  nextSeasonEpisode = null,
   onRevealControls,
-  onPreviousEpisode,
-  onNextEpisode,
   onDownloadMedia,
+  canDownloadMedia = false,
   onOpenPanel,
   onToggleFullscreen,
   isMpvActive = false,
   mpvControlsRef = null,
+  mpvControlRevision = 0,
   onMpvCommand = null,
   onFlashFeedback = null,
   isMacPlatform = false,
   airplayActive = false,
+  airplayStatus = null,
+  airplayControlsRef = null,
+  onAirplayCommand = null,
+  castActive = false,
+  castControlsRef = null,
+  onCastCommand = null,
   onOpenCast = null,
+  hasSubtitleSelection = false,
+  hasAudioSelection = false,
+  hasQualitySelection = false,
+  audioLabel = '',
+  qualityLabel = 'Auto',
+  timeOffset = 0,
+  isTranscoded = false,
+  onTranscodeSeek = null,
 }) {
   const controls = usePlayerControls(videoRef);
+  const controlAvailability = getPlayerControlAvailability({
+    mediaType: isLive ? 'live' : 'vod',
+    hasSubtitleSelection,
+    hasAudioSelection,
+    hasQualitySelection,
+    canDownload: canDownloadMedia,
+  });
   const scrubFrameRef = useRef(null);
   const scrubUiFrameRef = useRef(null);
-  const playbackUiFrameRef = useRef(null);
   const pendingScrubTimeRef = useRef(0);
   const committedScrubTimeRef = useRef(null);
   const seekUnlockTimerRef = useRef(0);
@@ -759,6 +876,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
   const timelineCurrentLabelRef = useRef(null);
   const timelinePreviewRef = useRef(null);
   const timelinePreviewTimeRef = useRef(null);
+	  const timelinePaintCacheRef = useRef({ played: '', buffered: '', label: '' });
 	  const volumeRangeRef = useRef(null);
 	  const bufferedEndValueRef = useRef(bufferedEnd);
 	  const isScrubbingRef = useRef(false);
@@ -769,17 +887,41 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
   const [overflowCloseSignal, setOverflowCloseSignal] = useState(0);
   const skipDebounceRef = useRef(null);
   const skipAccumulatorRef = useRef(0);
-	  const rawDuration = (isMpvActive && mpvControlsRef?.current?.duration ? mpvControlsRef.current.duration : controls.duration) || mediaDuration || 0;
-  const duration = isLive ? 0 : rawDuration;
-  const currentControlTime = isMpvActive && mpvControlsRef?.current ? mpvControlsRef.current.currentTime || 0 : controls.currentTime;
-  const currentVolume = isMpvActive ? (mpvControlsRef?.current ? (mpvControlsRef.current.volume / 100) : 1) : controls.volume;
+  const isNativeAirplay = Boolean(airplayActive && airplayStatus?.mode === 'native');
+  const isChromecast = Boolean(castActive);
+  const isRemoteCast = isNativeAirplay || isChromecast;
+  const remoteControlsRef = isNativeAirplay ? airplayControlsRef : castControlsRef;
+  const sendRemoteCommand = isNativeAirplay ? onAirplayCommand : onCastCommand;
+  const mpvSnapshot = mpvControlRevision >= 0 ? mpvControlsRef?.current : null;
+  const engineDuration = (
+    isRemoteCast && remoteControlsRef?.current?.duration
+      ? remoteControlsRef.current.duration
+      : (isMpvActive && mpvSnapshot?.duration
+        ? mpvSnapshot.duration
+        : (controls.duration > 0 ? controls.duration + timeOffset : 0))
+  );
+  const duration = getPlayerDuration({
+    isLive,
+    isTranscoded,
+    mediaDuration,
+    engineDuration,
+  });
+  const rawCurrentControlTime = isRemoteCast && remoteControlsRef?.current
+    ? remoteControlsRef.current.currentTime || 0
+    : (isMpvActive && mpvControlsRef?.current ? mpvControlsRef.current.currentTime || 0 : controls.currentTime);
+  const currentControlTime = rawCurrentControlTime + (isRemoteCast || isMpvActive ? 0 : timeOffset);
+  const currentVolume = isRemoteCast
+    ? (remoteControlsRef?.current?.volume ?? 1)
+    : (isMpvActive ? (mpvControlsRef?.current ? (mpvControlsRef.current.volume / 100) : 1) : controls.volume);
+  const isTransportPlaying = isRemoteCast
+    ? Boolean(remoteControlsRef?.current && !remoteControlsRef.current.paused)
+    : (isMpvActive ? Boolean(mpvControlsRef?.current && !mpvControlsRef.current.paused) : controls.isPlaying);
   const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (currentControlTime / duration) * 100)) : 0;
   const bufferedPercent = duration > 0 ? Math.min(100, Math.max(0, (bufferedEnd / duration) * 100)) : 0;
 
   useEffect(() => () => {
     window.cancelAnimationFrame(scrubFrameRef.current);
     window.cancelAnimationFrame(scrubUiFrameRef.current);
-    window.cancelAnimationFrame(playbackUiFrameRef.current);
     window.clearTimeout(seekUnlockTimerRef.current);
   }, []);
 
@@ -799,34 +941,42 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
 	    console.info('NEXORA_PLAYER_CONTROL_LATENCY', {
 	      action,
 	      elapsedMs: Math.round(getPerfNow() - startedAt),
-	      engine: isMpvActive ? 'mpv' : 'primary',
+      engine: isNativeAirplay ? 'airplay' : (isChromecast ? 'chromecast' : (isMpvActive ? 'mpv' : 'primary')),
 	      ...details,
 	    });
 	  }
 
   useEffect(() => {
     paintVolume(currentVolume);
-  }, [currentVolume, isMpvActive]);
+  }, [currentVolume, isMpvActive, isRemoteCast]);
 
   useEffect(() => {
-    let cancelled = false;
+    const paintCachedValue = (property, value) => {
+      if (timelinePaintCacheRef.current[property] === value) return;
+      timelinePaintCacheRef.current[property] = value;
+      if (property === 'label') {
+        if (timelineCurrentLabelRef.current) timelineCurrentLabelRef.current.textContent = value;
+        return;
+      }
+      timelineScrubberRef.current?.style.setProperty(`--${property}`, value);
+    };
 
     const paintPlaybackPosition = () => {
-      if (cancelled) return false;
-
       const activeDuration = isLive ? 0 : duration || mediaDuration || 0;
 
       if (isLive) {
-        timelineScrubberRef.current?.style.setProperty('--played', '100%');
-        timelineScrubberRef.current?.style.setProperty('--buffered', '100%');
-        if (timelineCurrentLabelRef.current) timelineCurrentLabelRef.current.textContent = 'LIVE';
-      } else if (isMpvActive && mpvControlsRef && mpvControlsRef.current) {
-        const current = mpvControlsRef.current.currentTime || 0;
+        paintCachedValue('played', '100%');
+        paintCachedValue('buffered', '100%');
+        paintCachedValue('label', 'LIVE');
+      } else if ((isRemoteCast && remoteControlsRef?.current) || (isMpvActive && mpvControlsRef?.current)) {
+        const current = isRemoteCast
+          ? remoteControlsRef.current.currentTime || 0
+          : mpvControlsRef.current.currentTime || 0;
         const buffered = Math.min(100, Math.max(0, ((bufferedEndValueRef.current || 0) / activeDuration) * 100));
         const played = activeDuration > 0 ? Math.min(100, Math.max(0, (current / activeDuration) * 100)) : 0;
-        timelineScrubberRef.current?.style.setProperty('--played', `${played}%`);
-        timelineScrubberRef.current?.style.setProperty('--buffered', `${buffered}%`);
-        if (timelineCurrentLabelRef.current) timelineCurrentLabelRef.current.textContent = formatTime(current);
+        paintCachedValue('played', `${played.toFixed(3)}%`);
+        paintCachedValue('buffered', `${buffered.toFixed(3)}%`);
+        paintCachedValue('label', formatTime(current));
       } else {
         const video = videoRef.current;
         if (
@@ -836,30 +986,47 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
           !isScrubbingRef.current &&
           committedScrubTimeRef.current === null
         ) {
-          const current = video.currentTime || 0;
+          const current = (video.currentTime || 0) + timeOffset;
           const played = Math.min(100, Math.max(0, (current / activeDuration) * 100));
           const buffered = Math.min(100, Math.max(0, ((bufferedEndValueRef.current || 0) / activeDuration) * 100));
-          timelineScrubberRef.current?.style.setProperty('--played', `${played}%`);
-          timelineScrubberRef.current?.style.setProperty('--buffered', `${buffered}%`);
-          if (timelineCurrentLabelRef.current) timelineCurrentLabelRef.current.textContent = formatTime(current);
+          paintCachedValue('played', `${played.toFixed(3)}%`);
+          paintCachedValue('buffered', `${buffered.toFixed(3)}%`);
+          paintCachedValue('label', formatTime(current));
         }
       }
-
-      return isMpvActive || Boolean(videoRef.current && !videoRef.current.paused);
     };
 
-    const renderPlaybackPosition = () => {
-      if (paintPlaybackPosition()) {
-        playbackUiFrameRef.current = window.requestAnimationFrame(renderPlaybackPosition);
+    paintPlaybackPosition();
+    const shouldTrackPlayback = isRemoteCast || isMpvActive || controls.isPlaying;
+    if (!shouldTrackPlayback) return undefined;
+
+    const video = videoRef.current;
+    let animationFrame = 0;
+    let videoFrame = 0;
+    let cancelled = false;
+
+    const schedulePaint = () => {
+      if (cancelled) return;
+      if (!isRemoteCast && !isMpvActive && video?.requestVideoFrameCallback) {
+        videoFrame = video.requestVideoFrameCallback(() => {
+          paintPlaybackPosition();
+          schedulePaint();
+        });
+        return;
       }
+      animationFrame = window.requestAnimationFrame(() => {
+        paintPlaybackPosition();
+        schedulePaint();
+      });
     };
 
-    playbackUiFrameRef.current = window.requestAnimationFrame(renderPlaybackPosition);
+    schedulePaint();
     return () => {
       cancelled = true;
-      window.cancelAnimationFrame(playbackUiFrameRef.current);
+      window.cancelAnimationFrame(animationFrame);
+      if (videoFrame && video?.cancelVideoFrameCallback) video.cancelVideoFrameCallback(videoFrame);
     };
-  }, [controls.isPlaying, duration, isLive, isMpvActive, mediaDuration, mpvControlsRef, videoRef]);
+  }, [controls.isPlaying, duration, isLive, isMpvActive, isRemoteCast, mediaDuration, mpvControlsRef, remoteControlsRef, timeOffset, videoRef]);
 
   useEffect(() => {
     if (isScrubbingRef.current) return;
@@ -926,7 +1093,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
       }
       committedScrubTimeRef.current = null;
       isScrubbingRef.current = false;
-      paintTimeline(video.currentTime || pendingScrubTimeRef.current || 0);
+      paintTimeline((video.currentTime || 0) + timeOffset || pendingScrubTimeRef.current || 0);
     };
 
     video.addEventListener('seeked', releaseSeekLock);
@@ -939,10 +1106,24 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     const seekTime = normalizeTimelineTime(nextTime);
     if (seekTime === null) return;
 
+    if (isRemoteCast && typeof sendRemoteCommand === 'function') {
+      if (remoteControlsRef?.current) remoteControlsRef.current.currentTime = seekTime;
+      void sendRemoteCommand('seek', seekTime);
+      committedScrubTimeRef.current = null;
+      isScrubbingRef.current = false;
+      return;
+    }
+
     if (isMpvActive && typeof onMpvCommand === 'function') {
-	      // MPV expects seconds and an absolute+exact seek for precise navigation.
+	      // MPV expects seconds. `keyframes` (not `exact`, which is mpv's own
+	      // default for absolute seeks) jumps straight to the nearest
+	      // keyframe instead of decoding forward frame-by-frame to the exact
+	      // target — for remote HEVC content specifically, exact seeks were
+	      // both CPU-heavy (larger keyframe intervals than H.264) and
+	      // network-heavy (every intermediate frame has to be fetched from
+	      // the provider too, not just decoded).
 	      try {
-	        void onMpvCommand(['seek', seekTime, 'absolute+exact']);
+	        void onMpvCommand(['seek', seekTime, 'absolute+keyframes']);
 	        console.info('NEXORA_PLAYER_SEEK_LATENCY', {
 	          engine: 'mpv',
 	          elapsedMs: Math.round(getPerfNow() - seekMetricRef.current.startedAt),
@@ -960,7 +1141,21 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     window.cancelAnimationFrame(scrubFrameRef.current);
     scrubFrameRef.current = null;
     const video = videoRef.current;
-    if (video) video.currentTime = seekTime;
+    if (!video) return;
+
+    const localSeekTime = Math.max(0, seekTime - timeOffset);
+    if (isTranscoded && typeof onTranscodeSeek === 'function') {
+      let seekableEnd = 0;
+      for (let index = 0; index < video.seekable.length; index += 1) {
+        seekableEnd = Math.max(seekableEnd, video.seekable.end(index));
+      }
+      const requiresRestart = seekTime < timeOffset || localSeekTime > seekableEnd + 0.25;
+      if (requiresRestart) {
+        void Promise.resolve(onTranscodeSeek(seekTime)).finally(() => setIsSeekBuffering(false));
+        return;
+      }
+    }
+    video.currentTime = localSeekTime;
   }
 
   function getTimelinePointer(event) {
@@ -968,12 +1163,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     if (!duration) return null;
     const timeline = timelineScrubberRef.current || event.currentTarget;
     const rect = timeline.getBoundingClientRect();
-    const pointerX = event.clientX ?? 0;
-    const ratio = Math.min(1, Math.max(0, (pointerX - rect.left) / rect.width));
-    return {
-      time: ratio * duration,
-      percent: ratio * 100,
-    };
+    return getTimelinePointerTarget(event.clientX ?? 0, rect.left, rect.width, duration);
   }
 
   function updateTimelinePreview(event) {
@@ -1048,9 +1238,18 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     skipDebounceRef.current = window.setTimeout(() => {
       const totalDelta = skipAccumulatorRef.current;
       skipAccumulatorRef.current = 0;
-      const baseTime = isMpvActive && mpvControlsRef?.current
-        ? mpvControlsRef.current.currentTime || 0
-        : (videoRef.current?.currentTime ?? currentControlTime ?? 0);
+      if (isRemoteCast && typeof sendRemoteCommand === 'function') {
+        const optimisticTime = Math.max(0, (remoteControlsRef?.current?.currentTime || 0) + totalDelta);
+        if (remoteControlsRef?.current) remoteControlsRef.current.currentTime = optimisticTime;
+        paintTimeline(optimisticTime);
+        void sendRemoteCommand('skip', totalDelta);
+        return;
+      }
+      const baseTime = isRemoteCast && remoteControlsRef?.current
+        ? remoteControlsRef.current.currentTime || 0
+        : (isMpvActive && mpvControlsRef?.current
+          ? mpvControlsRef.current.currentTime || 0
+        : ((videoRef.current?.currentTime ?? 0) + timeOffset || currentControlTime || 0));
       commitScrub(baseTime + totalDelta, 'skip-button');
       setIsSeekBuffering(true);
     }, 120);
@@ -1058,7 +1257,13 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
 
   function handleTimelinePointerDown(event) {
     event.preventDefault();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic accessibility tests and a pointer released during window
+      // transitions may not have an active capture target. Scrubbing itself
+      // remains valid and must not crash the Player.
+    }
     isScrubbingRef.current = true;
     pendingScrubTimeRef.current = currentControlTime || 0;
     onRevealControls?.(true);
@@ -1076,13 +1281,17 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
 
   function handleTimelinePointerUp(event) {
     updateScrubFromPointer(event);
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     commitScrub(pendingScrubTimeRef.current);
     isScrubbingRef.current = false;
   }
 
   function handleTimelinePointerCancel(event) {
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     if (isScrubbingRef.current) {
       isScrubbingRef.current = false;
       paintTimeline(videoRef.current?.currentTime || currentControlTime || 0);
@@ -1092,6 +1301,14 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
 
 	  function handleMuteToggle() {
 	    const startedAt = getPerfNow();
+      if (isRemoteCast && typeof sendRemoteCommand === 'function') {
+        const nextMuted = !remoteControlsRef?.current?.muted;
+        if (remoteControlsRef?.current) remoteControlsRef.current.muted = nextMuted;
+        setLocalControlRevision((revision) => revision + 1);
+        void sendRemoteCommand('muted', nextMuted);
+        onFlashFeedback?.('volume', { percent: currentVolume, muted: nextMuted });
+        return;
+      }
 	    if (isMpvActive && typeof onMpvCommand === 'function') {
 	      if (mpvControlsRef?.current) {
 	        mpvControlsRef.current.muted = !mpvControlsRef.current.muted;
@@ -1112,6 +1329,15 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
 	    const nextVolume = Math.min(1, Math.max(0, Number(event.target.value) || 0));
 	    paintVolume(nextVolume);
 	    onFlashFeedback?.('volume', { percent: nextVolume, muted: nextVolume === 0 });
+      if (isRemoteCast && typeof sendRemoteCommand === 'function') {
+        if (remoteControlsRef?.current) {
+          remoteControlsRef.current.volume = nextVolume;
+          remoteControlsRef.current.muted = nextVolume === 0;
+        }
+        setLocalControlRevision((revision) => revision + 1);
+        void sendRemoteCommand('volume', nextVolume);
+        return;
+      }
 	    if (isMpvActive && typeof onMpvCommand === 'function') {
 	      if (mpvControlsRef?.current) {
 	        mpvControlsRef.current.volume = Math.round(nextVolume * 100);
@@ -1136,8 +1362,8 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     const step = event.shiftKey ? 60 : 10;
     let nextTime = null;
 
-    if (event.key === 'ArrowLeft') nextTime = (videoRef.current?.currentTime || 0) - step;
-    if (event.key === 'ArrowRight') nextTime = (videoRef.current?.currentTime || 0) + step;
+    if (event.key === 'ArrowLeft') nextTime = currentControlTime - step;
+    if (event.key === 'ArrowRight') nextTime = currentControlTime + step;
     if (event.key === 'Home') nextTime = 0;
     if (event.key === 'End') nextTime = duration;
 
@@ -1148,6 +1374,31 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     commitScrub(nextTime, 'keyboard');
   }
 
+  function toggleTransport() {
+    const startedAt = getPerfNow();
+    if (isRemoteCast && typeof sendRemoteCommand === 'function') {
+      const nextPaused = !remoteControlsRef?.current?.paused;
+      if (remoteControlsRef?.current) remoteControlsRef.current.paused = nextPaused;
+      setLocalControlRevision((revision) => revision + 1);
+      void sendRemoteCommand(nextPaused ? 'pause' : 'resume');
+      onFlashFeedback?.('play-pause', { playing: !nextPaused });
+      return;
+    }
+    if (isMpvActive && typeof onMpvCommand === 'function') {
+      if (mpvControlsRef?.current) {
+        mpvControlsRef.current.paused = !mpvControlsRef.current.paused;
+        setLocalControlRevision((revision) => revision + 1);
+      }
+      void onMpvCommand(['cycle', 'pause']);
+      logControlLatency('play-pause', startedAt, { dispatched: true });
+      onFlashFeedback?.('play-pause', { playing: !mpvControlsRef?.current?.paused });
+      return;
+    }
+    controls.togglePlay();
+    logControlLatency('play-pause', startedAt);
+    onFlashFeedback?.('play-pause', { playing: !controls.isPlaying });
+  }
+
   return (
     <div className="player-controls">
       {isSeekBuffering ? (
@@ -1155,116 +1406,94 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
           <span className="live-buffering-spinner" aria-hidden="true" />
         </div>
       ) : null}
-      <div className="timeline-row">
-        <span ref={timelineCurrentLabelRef}>{isLive ? 'LIVE' : formatTime(currentControlTime)}</span>
-        <div
-          ref={timelineScrubberRef}
-          className={`timeline-scrubber${isLive ? ' live-timeline' : ''}`}
-          style={{
-            '--played': `${progressPercent}%`,
-            '--buffered': `${bufferedPercent}%`,
-            '--preview': '0%',
-          }}
-          role={isLive ? 'progressbar' : 'slider'}
-          tabIndex={isLive ? -1 : 0}
-          aria-label={isLive ? 'Live playback' : 'Playback progress'}
-          aria-valuemin={0}
-          aria-valuemax={Math.round(duration || 0)}
-          aria-valuenow={Math.round(currentControlTime || 0)}
-          onPointerEnter={updateTimelinePreview}
-          onPointerMove={handleTimelinePointerMove}
-          onPointerDown={handleTimelinePointerDown}
-          onPointerUp={handleTimelinePointerUp}
-          onPointerCancel={handleTimelinePointerCancel}
-          onPointerLeave={() => hideTimelinePreview()}
-          onKeyDown={handleTimelineKeyDown}
+      <div className="player-center-transport" aria-label="Playback controls">
+        {controlAvailability.skip ? (
+          <button type="button" className="player-skip-control" onClick={() => skipBy(-10)} aria-label="Back 10 seconds" data-control-action="seek-backward">
+            <span>10</span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="player-center-play"
+          onClick={toggleTransport}
+          aria-label={isTransportPlaying ? 'Pause' : 'Play'}
+          aria-pressed={isTransportPlaying}
+          data-control-action="play-pause"
         >
-          <div className="timeline-preview" ref={timelinePreviewRef} hidden>
-            <span ref={timelinePreviewTimeRef}>00:00</span>
-          </div>
-          <span className="timeline-thumb" aria-hidden="true" />
-        </div>
-        <span>{isLive ? 'LIVE' : formatTime(duration)}</span>
+          {isTransportPlaying ? <Pause size={30} fill="currentColor" /> : <Play size={30} fill="currentColor" />}
+        </button>
+        {controlAvailability.skip ? (
+          <button type="button" className="player-skip-control" onClick={() => skipBy(10)} aria-label="Forward 10 seconds" data-control-action="seek-forward">
+            <span>10</span>
+          </button>
+        ) : null}
       </div>
+      {isLive ? (
+        <div className="player-live-status" role="status" aria-label="Live broadcast">
+          <i aria-hidden="true" />
+          <strong>LIVE</strong>
+          <span>Live broadcast</span>
+        </div>
+      ) : (
+        <div className="timeline-row">
+          <span ref={timelineCurrentLabelRef}>{formatTime(currentControlTime)}</span>
+          <div
+            ref={timelineScrubberRef}
+            className="timeline-scrubber"
+            style={{
+              '--played': `${progressPercent}%`,
+              '--buffered': `${bufferedPercent}%`,
+              '--preview': '0%',
+            }}
+            role="slider"
+            tabIndex={0}
+            aria-label="Playback progress"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(duration || 0)}
+            aria-valuenow={Math.round(currentControlTime || 0)}
+            aria-valuetext={`${formatTime(currentControlTime)} of ${formatTime(duration)}`}
+            onPointerEnter={updateTimelinePreview}
+            onPointerMove={handleTimelinePointerMove}
+            onPointerDown={handleTimelinePointerDown}
+            onPointerUp={handleTimelinePointerUp}
+            onPointerCancel={handleTimelinePointerCancel}
+            onPointerLeave={() => hideTimelinePreview()}
+            onKeyDown={handleTimelineKeyDown}
+          >
+            <div className="timeline-preview" ref={timelinePreviewRef} hidden>
+              <span ref={timelinePreviewTimeRef}>00:00</span>
+            </div>
+            <span className="timeline-thumb" aria-hidden="true" />
+          </div>
+          <span>{formatTime(duration)}</span>
+        </div>
+      )}
 
       <div className="controls-row">
         <div className="controls-cluster primary-controls">
-          {!isLive ? (
-            <button
-              type="button"
-              className="player-icon-button"
-              onClick={() => skipBy(-10)}
-              title="Back 10 seconds (Left Arrow)"
-              aria-label="Back 10 seconds"
-            >
-              <RotateCcw size={19} />
-            </button>
-          ) : null}
-	          <button
-	            type="button"
-	            className="player-icon-button primary"
-	            onClick={() => {
-	              const startedAt = getPerfNow();
-	              if (isMpvActive && typeof onMpvCommand === 'function') {
-	                if (mpvControlsRef?.current) {
-	                  mpvControlsRef.current.paused = !mpvControlsRef.current.paused;
-	                  setLocalControlRevision((revision) => revision + 1);
-	                }
-	                void onMpvCommand(['cycle', 'pause']);
-	                logControlLatency('play-pause', startedAt, { dispatched: true });
-	                onFlashFeedback?.('play-pause', { playing: !mpvControlsRef?.current?.paused });
-	                return;
-	              }
-	              controls.togglePlay();
-	              logControlLatency('play-pause', startedAt);
-	              onFlashFeedback?.('play-pause', { playing: !controls.isPlaying });
-	            }}
-            title="Play or pause"
-          >
-            {(isMpvActive ? (mpvControlsRef?.current && !mpvControlsRef.current.paused) : controls.isPlaying)
-              ? <Pause size={22} fill="currentColor" />
-              : <Play size={22} fill="currentColor" />}
-          </button>
-          {!isLive ? (
-            <button
-              type="button"
-              className="player-icon-button"
-              onClick={() => skipBy(10)}
-              title="Forward 10 seconds (Right Arrow)"
-              aria-label="Forward 10 seconds"
-            >
-              <RotateCw size={19} />
-            </button>
-          ) : null}
-          {hasEpisodeNavigation ? (
-            <>
-              <button
-                type="button"
-                className="player-icon-button"
-                onClick={onPreviousEpisode}
-                title="Previous episode (Ctrl + Left Arrow)"
-                disabled={!previousSeasonEpisode}
-              >
-                <SkipBack size={19} />
-              </button>
-              <button
-                type="button"
-                className="player-icon-button"
-                onClick={onNextEpisode}
-                title="Next episode (Ctrl + Right Arrow)"
-                disabled={!nextSeasonEpisode}
-              >
-                <SkipForward size={19} />
-              </button>
-            </>
-          ) : null}
           <button
             type="button"
-            className="player-icon-button"
-            onClick={handleMuteToggle}
-            title="Mute"
+            className={`player-icon-button transport-toggle ${isTransportPlaying ? 'is-playing' : 'is-paused'}`}
+            onClick={toggleTransport}
+            aria-label={isTransportPlaying ? 'Pause' : 'Play'}
+            aria-pressed={isTransportPlaying}
+            data-control-action="play-pause"
           >
-            {(isMpvActive ? (mpvControlsRef?.current?.muted) : controls.muted) ? <VolumeX size={21} /> : <Volume2 size={21} />}
+            {isTransportPlaying ? <Pause size={21} fill="currentColor" /> : <Play size={21} fill="currentColor" />}
+          </button>
+          <button
+            type="button"
+            className="player-icon-button volume-toggle"
+            onClick={handleMuteToggle}
+            aria-label={(isRemoteCast
+              ? remoteControlsRef?.current?.muted
+              : (isMpvActive ? mpvControlsRef?.current?.muted : controls.muted)) ? 'Unmute' : 'Mute'}
+          >
+            {(isRemoteCast
+              ? remoteControlsRef?.current?.muted
+              : (isMpvActive ? mpvControlsRef?.current?.muted : controls.muted))
+              ? <VolumeX size={21} />
+              : <Volume2 size={21} />}
           </button>
           <input
             ref={volumeRangeRef}
@@ -1281,26 +1510,42 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
 
         <div className="controls-cluster secondary-controls">
           {downloadStatus ? <span className="download-status">{downloadStatus}</span> : null}
-          <button
-            type="button"
-            className={`player-icon-button${isMacPlatform && airplayActive ? ' active' : ''}`}
-            onClick={() => {
-              setOverflowCloseSignal((value) => value + 1);
-              onOpenCast?.();
-            }}
-            title={isMacPlatform ? 'AirPlay' : 'Cast to TV'}
-            aria-label={isMacPlatform ? 'AirPlay' : 'Cast to TV'}
-          >
-            <Cast size={19} />
-          </button>
+          {controlAvailability.subtitles ? (
+            <button type="button" className="player-icon-button" onClick={(event) => onOpenPanel?.('subtitles', event.currentTarget)} aria-label="Subtitles">
+              <Captions size={19} />
+            </button>
+          ) : null}
+          {controlAvailability.audio ? (
+            <button type="button" className="player-track-control" onClick={(event) => onOpenPanel?.('audio', event.currentTarget)} aria-label={`Audio track${audioLabel ? `: ${audioLabel}` : ''}`}>
+              <Languages size={17} />
+              <span>{audioLabel || 'Audio'}</span>
+            </button>
+          ) : null}
+          {controlAvailability.quality ? (
+            <button type="button" className="player-track-control" onClick={(event) => onOpenPanel?.('settings', event.currentTarget)} aria-label={`Video quality: ${qualityLabel}`}>
+              <span>{qualityLabel}</span>
+            </button>
+          ) : null}
+          {controlAvailability.settings ? (
+            <button type="button" className="player-icon-button" onClick={(event) => onOpenPanel?.('settings', event.currentTarget)} aria-label="Playback settings">
+              <SettingsIcon size={17} />
+            </button>
+          ) : null}
           <PlayerOverflowMenu
             downloadStatus={downloadStatus}
             onOpenPanel={onOpenPanel}
+            onOpenCast={(trigger) => {
+              setOverflowCloseSignal((value) => value + 1);
+              onOpenCast?.(trigger);
+            }}
             onDownloadMedia={onDownloadMedia}
             onRevealControls={onRevealControls}
+            hasAudioSelection={controlAvailability.audio}
+            canDownloadMedia={controlAvailability.download}
+            isMacPlatform={isMacPlatform}
             closeSignal={overflowCloseSignal}
           />
-          <button type="button" className="player-icon-button" onClick={onToggleFullscreen} title="Fullscreen" aria-label="Fullscreen">
+          <button type="button" className="player-icon-button fullscreen-control" onClick={onToggleFullscreen} aria-label="Enter fullscreen" data-control-action="fullscreen">
             <Expand size={17} />
           </button>
         </div>
@@ -1309,7 +1554,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
   );
 });
 
-export default function HlsPlayer({ media, settings = {}, onBack, onProgress, onChangeMedia, onUpdateSettings, onDownloadComplete }) {
+export default function HlsPlayer({ user, media, settings = {}, isFavorite = false, exitRequest = null, onBack, onProgress, onChangeMedia, onUpdateSettings, onDownloadComplete, onToggleFavorite }) {
   const isMacPlatform = useMemo(() => getIsMacPlatform(), []);
   const videoRef = useRef(null);
   const skipForwardIndicatorRef = useRef(null);
@@ -1329,6 +1574,11 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   const mpvLaunchInFlightRef = useRef(false);
   const streamProbeRef = useRef(null);
   const mpvLaunchKeyRef = useRef('');
+  const transcodeActiveRef = useRef(false);
+  const transcodeLaunchInFlightRef = useRef(false);
+  const transcodeSeekIntentRef = useRef(createLatestSeekIntent());
+  const transcodePipelineMetricRef = useRef(null);
+  const transcodeStartOffsetRef = useRef(0);
   const mpvUserClosedRef = useRef(false);
   const liveReconnectCountRef = useRef(0);
   const liveWaitingCountRef = useRef(0);
@@ -1345,6 +1595,9 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   const resumeAppliedRef = useRef(false);
   const dismissedNextPromptRef = useRef('');
   const chromeTimerRef = useRef(null);
+  const playerPanelTriggerRef = useRef(null);
+  const playerPanelStateRef = useRef('none');
+  const chromeHideDeadlineRef = useRef(0);
   const controlsVisibleRef = useRef(true);
   const errorRef = useRef('');
   const mpvPlaybackStateRef = useRef('idle');
@@ -1355,8 +1608,10 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   const realPlaybackStartedRef = useRef(false);
   const playbackStartedAtRef = useRef('');
   const playbackStartupMetricRef = useRef({ startedAt: 0, logged: new Set(), engine: 'unknown' });
+  const renderHealthRef = useRef({ presentedFrames: 0, firstPresentedAt: 0, lastSample: null });
   const longTaskSummaryRef = useRef({ count: 0, totalMs: 0, maxMs: 0, startedAt: 0, lastReportAt: 0 });
   const closingRef = useRef(false);
+  const fullscreenTransitionRef = useRef(false);
   const advancedSupportRef = useRef(null);
   const nextEpisodeRef = useRef(null);
   const nextEpisodePromptRef = useRef(null);
@@ -1381,24 +1636,20 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   const flashFeedback = useCallback((kind, payload = {}) => {
     if (kind === 'skip') {
       const el = payload.direction === 'forward' ? skipForwardIndicatorRef.current : skipBackwardIndicatorRef.current;
-      if (el) el.textContent = `${payload.direction === 'forward' ? '▶▶' : '◀◀'} ${Math.round(payload.seconds || 10)}s`;
+      if (el) el.textContent = getImmediateControlFeedback(kind, payload);
       playFeedbackAnimation(el);
       return;
     }
     const el = centerFeedbackIndicatorRef.current;
     if (!el) return;
-    if (kind === 'volume') {
-      const muted = Boolean(payload.muted);
-      const percent = Math.round((payload.percent || 0) * 100);
-      el.textContent = muted ? '🔇 Muted' : `🔊 ${percent}%`;
-    } else if (kind === 'play-pause') {
-      el.textContent = payload.playing ? '⏸' : '▶';
-    }
+    el.textContent = getImmediateControlFeedback(kind, payload);
     playFeedbackAnimation(el);
   }, [playFeedbackAnimation]);
   const [error, setError] = useState('');
+  const [recoveryInFlight, setRecoveryInFlight] = useState(false);
   const [playbackFailureDetails, setPlaybackFailureDetails] = useState(null);
   const [offlineRetryNonce, setOfflineRetryNonce] = useState(0);
+  const [playbackRetryNonce, setPlaybackRetryNonce] = useState(0);
   const isLiveBufferingRef = useRef(false);
   const liveBufferingElRef = useRef(null);
   const setIsLiveBuffering = useCallback((value) => {
@@ -1406,6 +1657,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     if (liveBufferingElRef.current) liveBufferingElRef.current.hidden = !value;
   }, []);
   const [playerPanel, setPlayerPanel] = useState('none');
+  playerPanelStateRef.current = playerPanel;
   const [nextEpisodePrompt, setNextEpisodePrompt] = useState(null);
   const [xtreamEpgInfo, setXtreamEpgInfo] = useState(null);
   const [bufferedEnd, setBufferedEnd] = useState(0);
@@ -1421,17 +1673,23 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   const [castConnectingId, setCastConnectingId] = useState('');
   const [castStatus, setCastStatus] = useState(null);
   const [castError, setCastError] = useState('');
+  const castControlsRef = useRef({ currentTime: 0, duration: 0, paused: true, volume: 1, muted: false });
+  const castLocalPlaybackRef = useRef(null);
   const [airplayDevices, setAirplayDevices] = useState([]);
   const [airplayScanning, setAirplayScanning] = useState(false);
   const [airplayConnectingId, setAirplayConnectingId] = useState('');
   const [airplayError, setAirplayError] = useState('');
-  const [airplayActive, setAirplayActive] = useState(false);
-  const [downloadPaywallOpen, setDownloadPaywallOpen] = useState(false);
+  const [airplayStatus, setAirplayStatus] = useState(null);
+  const airplayActive = Boolean(airplayStatus?.active);
+  const airplayControlsRef = useRef({
+    currentTime: 0,
+    duration: 0,
+    paused: true,
+    volume: 1,
+    muted: false,
+  });
+  const airplayLocalPlaybackRef = useRef(null);
   const [subscriptionOpen, setSubscriptionOpen] = useState(false);
-  const [subscriptionBusy, setSubscriptionBusy] = useState(false);
-  const [subscriptionStatus, setSubscriptionStatus] = useState('');
-  const [selectedPlanId, setSelectedPlanId] = useState('annual');
-  const [purchasePlaceholderPlan, setPurchasePlaceholderPlan] = useState(null);
   const [playerNotice, setPlayerNotice] = useState(null);
   const [playbackRate, setPlaybackRate] = useState(1);
   const playbackRateRef = useRef(1);
@@ -1441,6 +1699,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   const [hlsLevels, setHlsLevels] = useState([]);
   const [advancedSupport, setAdvancedSupport] = useState(null);
   const [primaryFallbackRequested, setPrimaryFallbackRequested] = useState(false);
+  const [selectedEpisodeSeason, setSelectedEpisodeSeason] = useState(null);
   const mpvActiveRef = useRef(false);
   const mpvControlsRef = useRef({ currentTime: 0, duration: 0, paused: true, muted: false, volume: 100, fullscreen: false });
   const [mpvActive, setMpvActive] = useState(false);
@@ -1448,9 +1707,11 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   const [mpvTracks, setMpvTracks] = useState([]);
   const [mpvSelectedAudioId, setMpvSelectedAudioId] = useState(null);
   const [mpvSelectedSubtitleId, setMpvSelectedSubtitleId] = useState(null);
-  const [, setMpvControlRevision] = useState(0);
+  const [mpvControlRevision, setMpvControlRevision] = useState(0);
 
   useEffect(() => {
+    if (!PLAYER_DIAGNOSTICS_ENABLED) return undefined;
+
     console.info('PLAYER_COMPONENT_MOUNTED', {
       mediaType: media?.type || 'unknown',
       title: media?.seriesTitle || media?.title || 'Nexora',
@@ -1466,6 +1727,8 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   }, [media]);
 
   useEffect(() => {
+    if (!PLAYER_DIAGNOSTICS_ENABLED) return undefined;
+
     const LongTaskObserver = globalThis.PerformanceObserver;
     if (typeof LongTaskObserver === 'undefined') return undefined;
     const supportedTypes = LongTaskObserver.supportedEntryTypes || [];
@@ -1529,10 +1792,18 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   }, [media.id, media.seriesTitle, media.title, media.type]);
 
   const audioSelections = settings.audioSelections || EMPTY_AUDIO_SELECTIONS;
-  const tvModeEnabled = settings.displayMode === 'tv';
+  // The release uses Desktop mode only. TV mode remains hidden until it has a
+  // complete spatial-focus implementation; a stale persisted `tv` preference
+  // must not activate the partial legacy behavior.
+  const tvModeEnabled = TV_MODE_RELEASE_ENABLED && settings.displayMode === 'tv';
   const playbackEngineMode = 'html5';
   const playbackSources = useMemo(() => getPlaybackSources(media), [media]);
   const sourceUrl = playbackSources[sourceIndex] || '';
+  const hasAlternatePlaybackSource = sourceIndex + 1 < playbackSources.length;
+  const playerRecovery = getPlayerRecoveryModel({
+    offline: error === 'OFFLINE_NO_CONNECTION',
+    hasAlternateSource: hasAlternatePlaybackSource,
+  });
   const streamHeaders = useMemo(() => getStreamHeaders(media), [media]);
   const streamHeadersKey = useMemo(() => JSON.stringify(streamHeaders), [streamHeaders]);
   const mediaPlaybackKey = useMemo(() => ([
@@ -1557,15 +1828,25 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     () => (Array.isArray(media.seriesEpisodes) ? [...media.seriesEpisodes].sort(episodeSort) : []),
     [media.seriesEpisodes],
   );
+  const currentSeasonNumber = Number(
+    media.seasonNumber || media.seriesEpisodes?.find((episode) => episode.id === media.id)?.seasonNumber || 1,
+  ) || 1;
+  const availableSeasonNumbers = useMemo(
+    () => getPlayerSeasonNumbers(episodeList),
+    [episodeList],
+  );
+  useEffect(() => {
+    setSelectedEpisodeSeason(currentSeasonNumber);
+  }, [currentSeasonNumber, media.id]);
+  const railSeasonNumber = selectedEpisodeSeason || currentSeasonNumber;
   const currentEpisodeIndex = useMemo(
     () => episodeList.findIndex((episode) => episode.id === media.id),
     [episodeList, media.id],
   );
   const currentSeasonEpisodes = useMemo(() => {
     if (!episodeList.length) return [];
-    const currentSeason = media.seasonNumber || episodeList[currentEpisodeIndex]?.seasonNumber || 1;
-    return episodeList.filter((episode) => (episode.seasonNumber || 1) === currentSeason);
-  }, [currentEpisodeIndex, episodeList, media.seasonNumber]);
+    return episodeList.filter((episode) => (episode.seasonNumber || 1) === railSeasonNumber);
+  }, [episodeList, railSeasonNumber]);
   const currentSeasonEpisodeIndex = useMemo(
     () => currentSeasonEpisodes.findIndex((episode) => episode.id === media.id),
     [currentSeasonEpisodes, media.id],
@@ -1577,7 +1858,12 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   const nextEpisode = currentEpisodeIndex >= 0 ? episodeList[currentEpisodeIndex + 1] : null;
   const previousSeasonEpisode = currentSeasonEpisodeIndex > 0 ? currentSeasonEpisodes[currentSeasonEpisodeIndex - 1] : null;
   const nextSeasonEpisode = currentSeasonEpisodeIndex >= 0 ? currentSeasonEpisodes[currentSeasonEpisodeIndex + 1] : null;
-  const hasEpisodeNavigation = media.type === 'series' && episodePanelEpisodes.length > 1;
+  const isSeriesContent = media.type === 'series';
+  const knownMediaDuration = getMediaDuration(media);
+  const playerHeaderTitle = isSeriesContent ? (media.seriesTitle || media.title) : media.title;
+  const playerHeaderSubtitle = isSeriesContent
+    ? `${getEpisodeLabel(media)} · ${getEpisodeTitle(media)}`
+    : formatPlayerSubtitle(media.subtitle || media.category);
   const canDownloadMedia = Boolean(sourceUrl && ['movie', 'series'].includes(media.type));
   const providerAudioVersions = useMemo(() => getProviderMediaVersions(media), [media]);
   const selectedProviderAudioVersion = useMemo(() => {
@@ -1629,8 +1915,14 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   const audioTrackCount = Math.max(1, providerAudioVersions.length + audioTracks.length + (mpvActive ? mpvAudioTracks.length : 0));
   const infoTitle = media.seriesTitle || media.title || 'Nexora';
   const infoKind = media.type === 'series' ? 'Series' : media.type === 'live' ? 'Live TV' : 'Movie';
-  const infoCategory = media.metadata?.displayCategory || media.category || media.subtitle || media.metadata?.genre || 'Cinema Movies';
+  const infoCategory = media.metadata?.displayCategory || media.category || media.subtitle || media.metadata?.genre || infoKind;
   const infoDuration = formatDurationLong(videoRef.current?.duration || media.duration || media.durationSeconds || 0);
+  const infoResolution = videoRef.current?.videoWidth && videoRef.current?.videoHeight
+    ? `${videoRef.current.videoWidth} × ${videoRef.current.videoHeight}`
+    : '';
+  const infoStreamType = media.type === 'live'
+    ? 'Live stream'
+    : (String(streamUrl || sourceUrl || '').toLowerCase().includes('.m3u8') ? 'HLS' : 'On-demand video');
   const qualityOptions = useMemo(() => {
     if (!hlsLevels.length) return [];
 
@@ -1712,8 +2004,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     fetchXtreamEpg(media)
       .then((items) => {
         if (cancelled) return;
-        const [now, next] = Array.isArray(items) ? items : [];
-        setXtreamEpgInfo(now ? { now: now.title, next: next?.title || '' } : null);
+        setXtreamEpgInfo(getMediaEpgWindow(media, Array.isArray(items) ? items : []));
       })
       .catch(() => {
         if (!cancelled) setXtreamEpgInfo(null);
@@ -1770,7 +2061,32 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 
   useEffect(() => {
     if (isMacPlatform || !window.nexora?.onCastStatus) return undefined;
-    return window.nexora.onCastStatus((status) => setCastStatus(status || null));
+    return window.nexora.onCastStatus((status) => {
+      if (status?.active) {
+        const playerState = String(status.playerState || status.state || '').toLowerCase();
+        castControlsRef.current = {
+          currentTime: Number(status.currentTime ?? castControlsRef.current.currentTime) || 0,
+          duration: Number(status.duration ?? status.media?.duration ?? castControlsRef.current.duration) || 0,
+          paused: playerState === 'paused' || playerState === 'buffering',
+          volume: Number(status.volume?.level ?? status.volume ?? castControlsRef.current.volume),
+          muted: status.volume?.muted ?? status.muted ?? castControlsRef.current.muted,
+        };
+      }
+      setCastStatus(status?.active ? status : null);
+      const video = videoRef.current;
+      if (status?.active && video) {
+        if (!castLocalPlaybackRef.current) {
+          castLocalPlaybackRef.current = { muted: video.muted, volume: video.volume, paused: video.paused };
+        }
+        video.pause();
+        video.muted = true;
+      } else if (video && castLocalPlaybackRef.current) {
+        video.muted = castLocalPlaybackRef.current.muted;
+        video.volume = castLocalPlaybackRef.current.volume;
+        if (!castLocalPlaybackRef.current.paused) void video.play().catch(() => {});
+        castLocalPlaybackRef.current = null;
+      }
+    });
   }, [isMacPlatform]);
 
   const startCastScan = useCallback(() => {
@@ -1786,24 +2102,62 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     setCastConnectingId(device.id);
     try {
       const originalStreamUrl = getMediaStreamUrl(media);
+      const localCurrentTime = mpvActiveRef.current
+        ? mpvControlsRef.current.currentTime || 0
+        : videoRef.current?.currentTime || 0;
       const result = await window.nexora?.castPlay?.({
         deviceId: device.id,
         url: streamUrl || originalStreamUrl,
+        sourceUrl: originalStreamUrl,
         contentType: getCastContentType(media, originalStreamUrl),
+        mediaType: media.type || 'unknown',
+        headers: streamHeaders,
+        currentTime: localCurrentTime + (transcodeActiveRef.current ? transcodeStartOffsetRef.current : 0),
+        duration: media.durationSeconds || media.duration || videoRef.current?.duration || 0,
+        volume: videoRef.current?.volume ?? 1,
+        muted: videoRef.current?.muted ?? false,
         title: media.seriesTitle || media.title || 'Nexora',
         poster: getArtwork(media),
       });
-      if (!result?.ok) setCastError(result?.error || 'Failed to start casting to this device.');
+      if (result?.ok) {
+        setCastStatus(result.status || {
+          active: true,
+          state: 'playing',
+          deviceId: device.id,
+          deviceName: device.name,
+        });
+      } else {
+        setCastError(result?.error || 'Failed to start casting to this device.');
+      }
     } catch (error) {
       setCastError(error?.message || 'Failed to start casting to this device.');
     } finally {
       setCastConnectingId('');
     }
-  }, [media, streamUrl]);
+  }, [media, streamHeadersKey, streamUrl]);
 
   const stopCasting = useCallback(async () => {
-    await window.nexora?.castStop?.().catch(() => {});
-    setCastStatus(null);
+    setCastError('');
+    try {
+      const result = await window.nexora?.castStop?.();
+      if (!result?.ok) {
+        setCastError(result?.error || 'Failed to stop casting.');
+        return;
+      }
+      setCastStatus(null);
+    } catch (error) {
+      setCastError(error?.message || 'Failed to stop casting.');
+    }
+  }, []);
+
+  const sendCastCommand = useCallback((command, value) => {
+    if (command === 'seek') return window.nexora?.castSeek?.(value);
+    if (command === 'skip') return window.nexora?.castSkip?.(value);
+    if (command === 'volume') return window.nexora?.castSetVolume?.(value);
+    if (command === 'muted') return window.nexora?.castSetMuted?.(value);
+    if (command === 'pause') return window.nexora?.castPause?.();
+    if (command === 'resume') return window.nexora?.castResume?.();
+    return Promise.resolve({ ok: false });
   }, []);
 
   const startAirplayScan = useCallback(() => {
@@ -1813,6 +2167,40 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     window.setTimeout(() => setAirplayScanning(false), 6000);
   }, []);
 
+  const startNativeAirplay = useCallback(async () => {
+    setAirplayError('');
+    setAirplayConnectingId('native');
+    try {
+      const result = await window.nexora?.airplayNativeOpen?.({
+        url: streamUrl || getMediaStreamUrl(media),
+        sourceUrl: getMediaStreamUrl(media),
+        contentType: getCastContentType(media, getMediaStreamUrl(media)),
+        mediaType: media.type || 'unknown',
+        headers: streamHeaders,
+        title: media.seriesTitle || media.title || 'Nexora',
+        currentTime: mpvActiveRef.current
+          ? mpvControlsRef.current.currentTime || 0
+          : videoRef.current?.currentTime || 0,
+      });
+      if (result?.ok) {
+        setAirplayStatus(result.status || {
+          active: true,
+          mode: 'native',
+          state: 'launching',
+          deviceName: 'Apple AirPlay picker',
+        });
+      } else {
+        setAirplayError(result?.error || 'Could not open the native AirPlay picker.');
+      }
+      return result;
+    } catch (error) {
+      setAirplayError(error?.message || 'Could not open the native AirPlay picker.');
+      return null;
+    } finally {
+      setAirplayConnectingId('');
+    }
+  }, [media, streamHeadersKey, streamUrl]);
+
   const airplayToDevice = useCallback(async (device) => {
     if (!device?.id) return;
     setAirplayError('');
@@ -1821,10 +2209,27 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       const result = await window.nexora?.airplayPlay?.({
         deviceId: device.id,
         url: streamUrl || getMediaStreamUrl(media),
+        sourceUrl: getMediaStreamUrl(media),
+        contentType: getCastContentType(media, getMediaStreamUrl(media)),
+        mediaType: media.type || 'unknown',
+        headers: streamHeaders,
+        currentTime: mpvActiveRef.current
+          ? mpvControlsRef.current.currentTime || 0
+          : videoRef.current?.currentTime || 0,
         title: media.seriesTitle || media.title || 'Nexora',
       });
       if (result?.ok) {
-        setAirplayActive(true);
+        setAirplayStatus(result.status || {
+          active: true,
+          state: 'playing',
+          deviceId: device.id,
+          deviceName: device.name,
+        });
+      } else if (result?.code === 'AIRPLAY_PAIRING_REQUIRED') {
+        const nativeResult = await startNativeAirplay();
+        if (!nativeResult?.ok) {
+          setAirplayError(nativeResult?.error || result.error || 'Native AirPlay pairing could not be opened.');
+        }
       } else {
         setAirplayError(result?.error || 'Failed to send this stream to the AirPlay device.');
       }
@@ -1833,7 +2238,31 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     } finally {
       setAirplayConnectingId('');
     }
-  }, [media, streamUrl]);
+  }, [media, startNativeAirplay, streamHeadersKey, streamUrl]);
+
+  const stopAirplay = useCallback(async () => {
+    setAirplayError('');
+    try {
+      const result = await window.nexora?.airplayStop?.();
+      if (!result?.ok) {
+        setAirplayError(result?.error || 'Failed to stop AirPlay.');
+        return;
+      }
+      setAirplayStatus(null);
+    } catch (error) {
+      setAirplayError(error?.message || 'Failed to stop AirPlay.');
+    }
+  }, []);
+
+  const sendAirplayCommand = useCallback((command, value) => {
+    if (command === 'seek') return window.nexora?.airplaySeek?.(value);
+    if (command === 'skip') return window.nexora?.airplaySkip?.(value);
+    if (command === 'volume') return window.nexora?.airplaySetVolume?.(value);
+    if (command === 'muted') return window.nexora?.airplaySetMuted?.(value);
+    if (command === 'pause') return window.nexora?.airplayPause?.();
+    if (command === 'resume') return window.nexora?.airplayResume?.();
+    return Promise.resolve({ ok: false });
+  }, []);
 
   // Kick off a device scan whenever the Cast panel is opened (non-macOS only —
   // macOS uses the native AirPlay picker instead of an in-app device list).
@@ -1844,6 +2273,9 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     setCastScanning(true);
     window.nexora.castGetDevices().then((devices) => {
       if (!cancelled) setCastDevices(Array.isArray(devices) ? devices : []);
+    }).catch(() => {});
+    window.nexora.castGetStatus?.().then((status) => {
+      if (!cancelled) setCastStatus(status?.active ? status : null);
     }).catch(() => {});
     window.nexora.castScan?.();
     const timer = window.setTimeout(() => { if (!cancelled) setCastScanning(false); }, 6000);
@@ -1868,6 +2300,61 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   }, [isMacPlatform]);
 
   useEffect(() => {
+    if (!isMacPlatform || !window.nexora?.onAirplayStatus) return undefined;
+    return window.nexora.onAirplayStatus((status) => {
+      if (status?.mode === 'native') {
+        airplayControlsRef.current = {
+          currentTime: Number(status.currentTime ?? airplayControlsRef.current.currentTime) || 0,
+          duration: Number(status.duration ?? airplayControlsRef.current.duration) || 0,
+          paused: status.paused ?? status.state !== 'playing',
+          volume: Number(status.volume ?? airplayControlsRef.current.volume),
+          muted: status.muted ?? airplayControlsRef.current.muted,
+        };
+      }
+      setAirplayStatus(status?.active ? status : null);
+      if (status?.error) setAirplayError(status.error);
+      const video = videoRef.current;
+      if (status?.active && status?.mode === 'native' && video) {
+        if (!airplayLocalPlaybackRef.current) {
+          airplayLocalPlaybackRef.current = {
+            muted: video.muted,
+            volume: video.volume,
+            paused: video.paused,
+          };
+        }
+        video.muted = true;
+        const remoteTime = Number(status.currentTime);
+        if (Number.isFinite(remoteTime) && Math.abs((video.currentTime || 0) - remoteTime) > 1.25) {
+          video.currentTime = remoteTime;
+        }
+        if (status.paused || status.state === 'paused') {
+          video.pause();
+        } else if (status.state === 'playing') {
+          void video.play().catch(() => {});
+        }
+        if (mpvActiveRef.current) {
+          const remotePaused = Boolean(status.paused || status.state === 'paused');
+          if (mpvControlsRef.current.paused !== remotePaused) {
+            mpvControlsRef.current.paused = remotePaused;
+            void window.nexora?.mpvCommand?.(['set', 'pause', remotePaused ? 'yes' : 'no']);
+          }
+          if (
+            Number.isFinite(remoteTime)
+            && Math.abs((mpvControlsRef.current.currentTime || 0) - remoteTime) > 1.25
+          ) {
+            void window.nexora?.mpvCommand?.(['seek', remoteTime, 'absolute+keyframes']);
+          }
+        }
+      } else if (!status?.active && video && airplayLocalPlaybackRef.current) {
+        video.muted = airplayLocalPlaybackRef.current.muted;
+        video.volume = airplayLocalPlaybackRef.current.volume;
+        if (airplayLocalPlaybackRef.current.paused) video.pause();
+        airplayLocalPlaybackRef.current = null;
+      }
+    });
+  }, [isMacPlatform]);
+
+  useEffect(() => {
     if (!isMacPlatform || playerPanel !== 'cast' || !window.nexora?.airplayGetDevices) return undefined;
     let cancelled = false;
     setAirplayError('');
@@ -1877,6 +2364,9 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     }).catch((error) => {
       if (!cancelled) setAirplayError(error?.message || 'AirPlay discovery failed.');
     });
+    window.nexora.airplayGetStatus?.().then((status) => {
+      if (!cancelled) setAirplayStatus(status?.active ? status : null);
+    }).catch(() => {});
     window.nexora.airplayScan?.();
     const timer = window.setTimeout(() => { if (!cancelled) setAirplayScanning(false); }, 6000);
     return () => { cancelled = true; window.clearTimeout(timer); };
@@ -1886,18 +2376,39 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     const now = Date.now();
     const throttled = !persist && controlsVisibleRef.current && now - lastChromeRevealRef.current < 160;
 
-    // Even when the visible-state write is throttled below, the auto-hide
-    // countdown must still restart on every real pointer move. Previously the
-    // whole function bailed out when throttled, so the timer kept counting
-    // down from whichever move last slipped through the 160ms gate — on
-    // continuous hover that could hide the chrome (and this tooltip) out from
-    // under an actively moving cursor instead of only after real inactivity.
-    window.clearTimeout(chromeTimerRef.current);
-    if (!persist && !error) {
-      chromeTimerRef.current = window.setTimeout(() => {
-        const video = videoRef.current;
-        if (mpvActiveRef.current || (video && !video.paused)) setPlayerChromeVisible(false);
-      }, 3000);
+    if (persist || error) {
+      chromeHideDeadlineRef.current = 0;
+      window.clearTimeout(chromeTimerRef.current);
+      chromeTimerRef.current = null;
+    } else {
+      chromeHideDeadlineRef.current = now + 3000;
+      if (!chromeTimerRef.current) {
+        const hideWhenIdle = () => {
+          const remaining = chromeHideDeadlineRef.current - Date.now();
+          if (remaining > 0) {
+            chromeTimerRef.current = window.setTimeout(hideWhenIdle, remaining);
+            return;
+          }
+          const focusedElement = document.activeElement;
+          const keyboardFocusInsidePlayer = Boolean(
+            focusedElement
+            && playerRootRef.current?.contains(focusedElement)
+            && focusedElement.matches?.(':focus-visible'),
+          );
+          if (shouldHoldPlayerControls({
+            panelOpen: playerPanelStateRef.current !== 'none',
+            keyboardFocusVisible: keyboardFocusInsidePlayer,
+          })) {
+            chromeHideDeadlineRef.current = Date.now() + 1000;
+            chromeTimerRef.current = window.setTimeout(hideWhenIdle, 1000);
+            return;
+          }
+          chromeTimerRef.current = null;
+          const video = videoRef.current;
+          if (mpvActiveRef.current || (video && !video.paused)) setPlayerChromeVisible(false);
+        };
+        chromeTimerRef.current = window.setTimeout(hideWhenIdle, 3000);
+      }
     }
 
     if (throttled) return;
@@ -1915,6 +2426,15 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   const getProgressSnapshot = useCallback(() => {
     if (!canPersistProgress || !realPlaybackStartedRef.current) return null;
 
+    if (airplayStatus?.active && airplayStatus.mode === 'native' || castStatus?.active) {
+      const controls = castStatus?.active ? castControlsRef.current : airplayControlsRef.current;
+      if (!Number.isFinite(controls.currentTime) || controls.currentTime <= 3) return null;
+      return {
+        currentTime: controls.currentTime,
+        duration: controls.duration || media.durationSeconds || media.duration || 0,
+      };
+    }
+
     if (mpvActiveRef.current) {
       const controls = mpvControlsRef.current || {};
       const currentTime = Number(controls.currentTime || 0);
@@ -1925,11 +2445,12 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 
     const video = videoRef.current;
     if (!video || video.currentTime <= 3) return null;
+    const timeOffset = transcodeActiveRef.current ? transcodeStartOffsetRef.current : 0;
     return {
-      currentTime: video.currentTime,
-      duration: video.duration || media.durationSeconds || media.duration || 0,
+      currentTime: video.currentTime + timeOffset,
+      duration: media.durationSeconds || media.duration || video.duration + timeOffset || 0,
     };
-  }, [canPersistProgress, media.duration, media.durationSeconds]);
+  }, [airplayStatus?.active, airplayStatus?.mode, canPersistProgress, castStatus?.active, media.duration, media.durationSeconds]);
 
   const persistCurrentProgress = useCallback((currentTime, duration) => {
     onProgress({
@@ -1978,6 +2499,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         activePlaybackEngineRef.current = 'mpv';
         setMpvActive(true);
         setMpvPlaybackState('launching');
+        setRecoveryInFlight(true);
         setError('');
         setExternalStatus('');
         setPlayerNotice(null);
@@ -2000,6 +2522,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         markRealPlaybackStarted();
         setMpvActive(true);
         setMpvPlaybackState('playing');
+        setRecoveryInFlight(false);
         setError('');
 	        setExternalStatus('');
 	        setPlayerNotice(null);
@@ -2041,6 +2564,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         if (activePlaybackEngineRef.current === 'mpv') activePlaybackEngineRef.current = 'none';
         setMpvActive(false);
         setMpvPlaybackState('error');
+        setRecoveryInFlight(false);
         const message = payload.message || 'Nexora Player could not start playback.';
         setExternalStatus(message);
         setError(message);
@@ -2132,12 +2656,6 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       },
     });
   }, [audioSelections, onUpdateSettings]);
-
-  const setDisplayMode = useCallback((mode) => {
-    const nextMode = mode === 'tv' ? 'tv' : 'desktop';
-    onUpdateSettings?.({ displayMode: nextMode });
-    setStatus(nextMode === 'tv' ? 'TV Mode enabled' : 'Desktop Mode enabled');
-  }, [onUpdateSettings]);
 
   const getPlaybackDiagnostics = useCallback((reason, details = {}) => {
     const video = videoRef.current;
@@ -2326,11 +2844,23 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     const errorCode = getVideoErrorCode(details.mediaError || video?.error);
     const noDecodedFrames = video ? video.videoWidth === 0 && video.videoHeight === 0 : false;
     const unsupportedBrowserContainer = isAdvancedPlayerContainer(extension);
+    const failureReason = String(reason || '');
+    const liveDecodeOrStartupFailure = media.type === 'live' && (
+      /no video frames|could not decode|metadata|loading stream|mpeg-ts playback error/i.test(failureReason) ||
+      (details.postReadyFailure === true && Number(details.decodedFrames || 0) === 0)
+    );
     return (
       details.requiresAdvanced === true ||
+      liveDecodeOrStartupFailure ||
+      // A filename extension is not a codec guarantee. IPTV providers often
+      // serve HEVC, AC-3/E-AC-3, or other Chromium-incompatible media in an
+      // MP4 container. Treat a genuine unsupported-source error the same as
+      // MKV/AVI so the bundled converter can make an H.264/AAC HLS stream.
+      // Do not mask an HTTP failure by attempting conversion for it.
+      (errorCode === 4 && (!details.httpStatus || Number(details.httpStatus) < 400)) ||
       (unsupportedBrowserContainer && errorCode === 4) ||
-      (unsupportedBrowserContainer && /no video frames|unsupported container|unsupported codec|cannot decode/i.test(String(reason || '')) && noDecodedFrames) ||
-      (/metadata|loading stream/i.test(String(reason || '')) && unsupportedBrowserContainer && details.httpStatus && Number(details.httpStatus) < 400)
+      (unsupportedBrowserContainer && /no video frames|unsupported container|unsupported codec|cannot decode/i.test(failureReason) && noDecodedFrames) ||
+      (/metadata|loading stream/i.test(failureReason) && unsupportedBrowserContainer && details.httpStatus && Number(details.httpStatus) < 400)
     );
   }, [media, sourceUrl]);
 
@@ -2372,65 +2902,197 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     const video = videoRef.current;
     const resumeTime = Number(media.resumeTime || media.progressSeconds || 0);
     if (!video || resumeAppliedRef.current || !canPersistProgress || resumeTime < 10) return;
-    const duration = video.duration || media.duration || 0;
+    if (transcodeActiveRef.current) {
+      resumeAppliedRef.current = true;
+      return;
+    }
+    const duration = video.duration || knownMediaDuration || 0;
     if (duration && resumeTime >= duration - 5) return;
 
     video.currentTime = resumeTime;
     resumeAppliedRef.current = true;
     setStatus(`Resumed at ${formatTime(resumeTime)}`);
-  }, [canPersistProgress, media.duration, media.progressSeconds, media.resumeTime, media.type]);
+  }, [canPersistProgress, knownMediaDuration, media.progressSeconds, media.resumeTime, media.type]);
 
-  const closePlayer = useCallback(() => {
+  const restartTranscodedPlayback = useCallback(async (logicalTime) => {
+    if (!transcodeActiveRef.current || media.type === 'live') return false;
+    const targetTime = Math.max(0, Math.min(
+      Number(media.durationSeconds || media.duration || logicalTime) || logicalTime,
+      Number(logicalTime) || 0,
+    ));
+    transcodeSeekIntentRef.current.set(targetTime);
+    setIsLiveBuffering(true);
+    setStatus(`Seeking to ${formatTime(targetTime)}`);
+    setError('');
+    setPlaybackFailureDetails(null);
+    if (transcodeLaunchInFlightRef.current) return true;
+
+    transcodeLaunchInFlightRef.current = true;
+
+    try {
+      let completed = false;
+      while (transcodeSeekIntentRef.current.peek() && transcodeActiveRef.current) {
+        const { targetTime: requestedTime } = transcodeSeekIntentRef.current.take();
+        const transcodeSeekStartedAt = getPerfNow();
+        renderHealthRef.current = { presentedFrames: 0, firstPresentedAt: 0, lastSample: null };
+
+        // The manager removes the previous HLS session before replacing it.
+        // Detach consumers first so they cannot keep requesting stale files.
+        if (hlsRef.current) {
+          hlsRef.current.stopLoad?.();
+          hlsRef.current.detachMedia?.();
+          hlsRef.current.destroy();
+          hlsRef.current = null;
+        }
+        if (dashRef.current) {
+          dashRef.current.reset();
+          dashRef.current = null;
+        }
+        if (mpegtsRef.current) {
+          mpegtsRef.current.pause?.();
+          mpegtsRef.current.unload?.();
+          mpegtsRef.current.detachMediaElement?.();
+          mpegtsRef.current.destroy();
+          mpegtsRef.current = null;
+        }
+
+        let result;
+        try {
+          result = await window.nexora?.startTranscodedPlayback?.({
+            url: sourceUrl,
+            mediaType: media.type || 'unknown',
+            headers: streamHeaders,
+            startTime: requestedTime,
+            audioTrack: Math.max(0, selectedAudioTrack),
+          });
+        } catch (seekError) {
+          result = { ok: false, error: seekError?.message };
+        }
+
+        const supersededBy = transcodeSeekIntentRef.current.peek()?.targetTime ?? null;
+        console.info('NEXORA_TRANSCODE_METRIC', {
+          phase: supersededBy == null ? 'seek-manager-ready' : 'seek-superseded',
+          elapsedMs: Math.round(getPerfNow() - transcodeSeekStartedAt),
+          mediaType: media.type || 'unknown',
+          streamId: getSafeMediaStreamId(media),
+          targetTime: requestedTime,
+          supersededBy,
+          manager: result?.metrics || null,
+          ok: Boolean(result?.ok && result?.url),
+        });
+
+        // A newer pointer/keyboard seek arrived while FFmpeg was starting.
+        // Never attach this stale result; the loop restarts for the last intent.
+        if (supersededBy != null) continue;
+        if (!result?.ok || !result.url) {
+          throw new Error(result?.error || 'Unable to seek this converted stream.');
+        }
+
+        transcodeStartOffsetRef.current = Number(result.startTime || requestedTime);
+        transcodePipelineMetricRef.current = {
+          startedAt: getPerfNow(),
+          targetTime: requestedTime,
+          manager: result.metrics || null,
+          logged: new Set(),
+        };
+        resumeAppliedRef.current = true;
+        setStreamUrl(result.url);
+        setStatus('Loading optimized stream');
+        completed = true;
+      }
+      return completed;
+    } catch (seekError) {
+      if (!transcodeSeekIntentRef.current.peek()) {
+        setIsLiveBuffering(false);
+        setStatus('Seek failed');
+        setError(seekError?.message || 'Unable to seek this converted stream.');
+      }
+      return false;
+    } finally {
+      transcodeLaunchInFlightRef.current = false;
+    }
+  }, [media.duration, media.durationSeconds, media.type, selectedAudioTrack, sourceUrl, streamHeadersKey]);
+
+  const closePlayer = useCallback(async (destination = null) => {
     if (closingRef.current) return;
     closingRef.current = true;
     const video = videoRef.current;
-    saveCurrentProgress();
 
-    setPlayerChromeVisible(false);
-    setNextEpisodePrompt(null);
+    await runPlayerExitContract({
+      destination,
+      saveProgress: saveCurrentProgress,
+      prepareUiForExit: () => {
+        setPlayerChromeVisible(false);
+        setNextEpisodePrompt(null);
+        setPlayerPanel('none');
+      },
+      destroyPlaybackAdapters: () => {
+        if (hlsRef.current) {
+          hlsRef.current.stopLoad?.();
+          hlsRef.current.detachMedia?.();
+          hlsRef.current.destroy();
+          hlsRef.current = null;
+        }
+        if (dashRef.current) {
+          dashRef.current.reset();
+          dashRef.current = null;
+        }
+        if (mpegtsRef.current) {
+          mpegtsRef.current.pause?.();
+          mpegtsRef.current.unload?.();
+          mpegtsRef.current.detachMediaElement?.();
+          mpegtsRef.current.destroy();
+          mpegtsRef.current = null;
+        }
+        if (video) {
+          video.pause();
+          video.removeAttribute('src');
+          video.srcObject = null;
+        }
+      },
+      stopExternalResources: async () => {
+        const cleanupTasks = [];
+        if (mpvActiveRef.current || mpvActive) cleanupTasks.push(window.nexora?.stopMpvPlayback?.());
+        if (transcodeActiveRef.current || transcodeLaunchInFlightRef.current) cleanupTasks.push(window.nexora?.stopTranscodedPlayback?.());
+        if (castStatus?.active) cleanupTasks.push(window.nexora?.castStop?.());
+        if (airplayStatus?.active) cleanupTasks.push(window.nexora?.airplayStop?.());
+        const cleanupPromise = Promise.allSettled(cleanupTasks.filter(Boolean));
+        await waitForCleanupAcknowledgement(cleanupPromise);
+        mpvActiveRef.current = false;
+        transcodeActiveRef.current = false;
+        transcodeLaunchInFlightRef.current = false;
+      },
+      clearRuntimeState: () => {
+        window.clearTimeout(chromeTimerRef.current);
+        chromeTimerRef.current = null;
+        chromeHideDeadlineRef.current = 0;
+        transcodeSeekIntentRef.current.clear();
+        transcodePipelineMetricRef.current = null;
+        transcodeStartOffsetRef.current = 0;
+      },
+      exitFullscreen: async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+      },
+      completeExit: onBack,
+    });
+  }, [airplayStatus?.active, castStatus?.active, mpvActive, onBack, saveCurrentProgress, setPlayerChromeVisible]);
 
-    if (hlsRef.current) {
-      hlsRef.current.stopLoad?.();
-      hlsRef.current.detachMedia?.();
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
-    if (dashRef.current) {
-      dashRef.current.reset();
-      dashRef.current = null;
-    }
-    if (mpegtsRef.current) {
-      mpegtsRef.current.pause?.();
-      mpegtsRef.current.unload?.();
-      mpegtsRef.current.detachMediaElement?.();
-      mpegtsRef.current.destroy();
-      mpegtsRef.current = null;
-    }
-    if (mpvActiveRef.current || mpvActive) {
-      void window.nexora?.stopMpvPlayback?.();
-      mpvActiveRef.current = false;
-      setMpvActive(false);
-    }
-
-    if (video) {
-      video.pause();
-      video.removeAttribute('src');
-      video.srcObject = null;
-    }
-
-    if (document.fullscreenElement) {
-      window.requestAnimationFrame(() => {
-        document.exitFullscreen().catch(() => {});
-      });
-    }
-
-    onBack();
-  }, [mpvActive, onBack, saveCurrentProgress, setPlayerChromeVisible]);
+  useEffect(() => {
+    if (!exitRequest?.id) return;
+    void closePlayer(exitRequest.destination || null);
+  }, [closePlayer, exitRequest?.destination, exitRequest?.id]);
 
   useEffect(() => () => {
     if (mpvActiveRef.current) {
       void window.nexora?.stopMpvPlayback?.();
       mpvActiveRef.current = false;
+    }
+    if (transcodeActiveRef.current || transcodeLaunchInFlightRef.current) {
+      void window.nexora?.stopTranscodedPlayback?.();
+      transcodeActiveRef.current = false;
+      transcodeLaunchInFlightRef.current = false;
+      transcodeSeekIntentRef.current.clear();
+      transcodePipelineMetricRef.current = null;
     }
   }, []);
 
@@ -2465,6 +3127,23 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
           dismissNextEpisodePrompt();
           return;
         }
+        if (document.fullscreenElement) {
+          event.preventDefault();
+          void document.exitFullscreen().catch(() => {});
+          revealControls(true);
+          return;
+        }
+        if (mpvActiveRef.current && mpvControlsRef.current?.fullscreen) {
+          event.preventDefault();
+          void window.nexora?.mpvCommand?.(['cycle', 'fullscreen']);
+          revealControls(true);
+          return;
+        }
+        if (mpvActiveRef.current) {
+          event.preventDefault();
+          void closePlayer();
+          return;
+        }
         if (tvModeEnabled) {
           event.preventDefault();
           event.stopImmediatePropagation?.();
@@ -2491,6 +3170,28 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 
       if (event.ctrlKey) return;
       if (tvModeEnabled || mpvActiveRef.current) return;
+      const nativeAirplayActive = airplayStatus?.active && airplayStatus.mode === 'native';
+      if (nativeAirplayActive) {
+        const seekStepSeconds = event.shiftKey ? 60 : 10;
+        if (event.key === 'Backspace' || event.code === 'Space') {
+          event.preventDefault();
+          const nextPaused = !airplayControlsRef.current.paused;
+          airplayControlsRef.current.paused = nextPaused;
+          void sendAirplayCommand(nextPaused ? 'pause' : 'resume');
+          flashFeedback('play-pause', { playing: !nextPaused });
+          revealControls();
+          return;
+        }
+        if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && media.type !== 'live') {
+          event.preventDefault();
+          const delta = event.key === 'ArrowLeft' ? -seekStepSeconds : seekStepSeconds;
+          airplayControlsRef.current.currentTime = Math.max(0, airplayControlsRef.current.currentTime + delta);
+          void sendAirplayCommand('skip', delta);
+          flashFeedback('skip', { direction: delta < 0 ? 'backward' : 'forward', seconds: seekStepSeconds });
+          revealControls();
+          return;
+        }
+      }
       const video = videoRef.current;
       if (!video) return;
 
@@ -2512,13 +3213,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 
       if (event.key.toLowerCase() === 'f') {
         event.preventDefault();
-        const shell = video.parentElement;
-        if (document.fullscreenElement) {
-          document.exitFullscreen().catch(() => {});
-        } else if (shell?.requestFullscreen) {
-          shell.requestFullscreen().catch(() => {});
-        }
-        revealControls(true);
+        void toggleFullscreen();
         return;
       }
 
@@ -2533,7 +3228,13 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       if (event.key === 'ArrowLeft') {
         event.preventDefault();
         if (media.type === 'live') return;
-        video.currentTime = Math.max(0, (video.currentTime || 0) - seekStepSeconds);
+        const timeOffset = transcodeActiveRef.current ? transcodeStartOffsetRef.current : 0;
+        const target = getSeekTarget((video.currentTime || 0) + timeOffset, -seekStepSeconds, knownMediaDuration || video.duration + timeOffset);
+        if (transcodeActiveRef.current && target < timeOffset) {
+          void restartTranscodedPlayback(target);
+        } else {
+          video.currentTime = Math.max(0, target - timeOffset);
+        }
         flashFeedback('skip', { direction: 'backward', seconds: seekStepSeconds });
         revealControls();
         return;
@@ -2542,9 +3243,20 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       if (event.key === 'ArrowRight') {
         event.preventDefault();
         if (media.type === 'live') return;
-        const duration = video.duration || media.duration || 0;
+        const timeOffset = transcodeActiveRef.current ? transcodeStartOffsetRef.current : 0;
+        const duration = knownMediaDuration || video.duration + timeOffset || 0;
         if (!Number.isFinite(duration) || duration <= 0) return;
-        video.currentTime = Math.min(duration, (video.currentTime || 0) + seekStepSeconds);
+        const target = getSeekTarget((video.currentTime || 0) + timeOffset, seekStepSeconds, duration);
+        let seekableEnd = 0;
+        for (let index = 0; index < video.seekable.length; index += 1) {
+          seekableEnd = Math.max(seekableEnd, video.seekable.end(index));
+        }
+        const localTarget = Math.max(0, target - timeOffset);
+        if (transcodeActiveRef.current && localTarget > seekableEnd + 0.25) {
+          void restartTranscodedPlayback(target);
+        } else {
+          video.currentTime = localTarget;
+        }
         flashFeedback('skip', { direction: 'forward', seconds: seekStepSeconds });
         revealControls();
         return;
@@ -2562,7 +3274,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 
     window.addEventListener('keydown', handlePlayerShortcut);
     return () => window.removeEventListener('keydown', handlePlayerShortcut);
-  }, [closePlayer, flashFeedback, media.duration, media.type, nextEpisodePrompt, playNextEpisode, playPreviousEpisode, playerPanel, revealControls, tvModeEnabled]);
+  }, [airplayStatus?.active, airplayStatus?.mode, closePlayer, flashFeedback, knownMediaDuration, media.type, nextEpisodePrompt, playNextEpisode, playPreviousEpisode, playerPanel, restartTranscodedPlayback, revealControls, sendAirplayCommand, tvModeEnabled]);
 
   useEffect(() => () => {
     window.clearTimeout(chromeTimerRef.current);
@@ -2592,6 +3304,14 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     mpvLaunchInFlightRef.current = false;
     mpvLaunchKeyRef.current = '';
     mpvUserClosedRef.current = false;
+    if (transcodeActiveRef.current || transcodeLaunchInFlightRef.current) {
+      void window.nexora?.stopTranscodedPlayback?.();
+    }
+    transcodeActiveRef.current = false;
+    transcodeLaunchInFlightRef.current = false;
+    transcodeSeekIntentRef.current.clear();
+    transcodePipelineMetricRef.current = null;
+    transcodeStartOffsetRef.current = 0;
     activePlaybackEngineRef.current = 'none';
     if (mpvActiveRef.current) {
       void window.nexora?.stopMpvPlayback?.();
@@ -2621,6 +3341,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     mpvLastSyncLogRef.current = 0;
     realPlaybackStartedRef.current = false;
     playbackStartedAtRef.current = '';
+    renderHealthRef.current = { presentedFrames: 0, firstPresentedAt: 0, lastSample: null };
     lastProgressSaveRef.current = { mediaId: '', time: 0 };
     setPrimaryFallbackRequested(false);
   }, [mediaPlaybackKey, playbackEngineMode, sourceUrl]);
@@ -2629,6 +3350,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     let cancelled = false;
     setStreamUrl('');
     setStatus('Preparing stream');
+    setRecoveryInFlight(false);
     setError('');
     setPlaybackFailureDetails(null);
     setExternalStatus('');
@@ -2733,7 +3455,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     return () => {
       cancelled = true;
     };
-  }, [mediaPlaybackKey, offlineRetryNonce, setPlayerChromeVisible, sourceUrl, streamHeadersKey]);
+  }, [mediaPlaybackKey, offlineRetryNonce, playbackRetryNonce, setPlayerChromeVisible, sourceUrl, streamHeadersKey]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -2796,7 +3518,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 	    const playbackEngineAttempted = (() => {
       if (isHlsStream && Hls.isSupported()) return 'hls.js';
       if (isDashStream) return 'dash.js';
-      if (isMpegTsStream && mpegts.isSupported()) return extension === 'flv' ? 'mpegts.js:flv' : 'mpegts.js:mpegts';
+      if (isMpegTsStream) return extension === 'flv' ? 'mpegts.js:flv' : 'mpegts.js:mpegts';
       if (isHlsStream && video.canPlayType('application/vnd.apple.mpegurl')) return 'native-hls';
       return 'native-video';
     })();
@@ -2832,9 +3554,29 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     let readyHandled = false;
     let frameWatchdog = 0;
     let audioWatchdog = 0;
+    let frameCallbackId = 0;
+    let renderSampleTimer = 0;
+    let delayedBlackLogged = false;
     let probePromise = null;
     let audioRecoveryAttempted = false;
     setIsLiveBuffering(false);
+
+    const logTranscodePipelinePhase = (phase, details = {}) => {
+      const metric = transcodePipelineMetricRef.current;
+      if (!transcodeActiveRef.current || !metric?.startedAt || metric.logged.has(phase)) return;
+      metric.logged.add(phase);
+      const rendererElapsedMs = Math.round(getPerfNow() - metric.startedAt);
+      console.info('NEXORA_TRANSCODE_METRIC', {
+        phase,
+        mediaType: media.type || 'unknown',
+        streamId: getSafeMediaStreamId(media),
+        targetTime: metric.targetTime,
+        rendererElapsedMs,
+        totalElapsedMs: Math.round(Number(metric.manager?.totalReadyMs || 0) + rendererElapsedMs),
+        manager: metric.manager,
+        ...details,
+      });
+    };
 
     if (media.type === 'movie') {
       console.info('NEXORA_MOVIE_PLAYBACK_ATTEMPT', {
@@ -3078,6 +3820,17 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
           playbackState: 'ready',
           error: playError?.message || '',
         });
+        const unsupportedContainer = isAdvancedPlayerContainer(getMediaExtension(media, sourceUrl));
+        if (unsupportedContainer) {
+          void failPlayback('Chromium rejected this media container after reporting it ready.', {
+            mediaError: playError,
+            readyState: video.readyState,
+            networkState: video.networkState,
+            requiresAdvanced: true,
+            postReadyFailure: true,
+          });
+          return;
+        }
         setStatus('Ready to play');
       });
       revealControls();
@@ -3120,7 +3873,8 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         diagnosticDetails.hlsError?.networkDetails?.status ||
         0,
       );
-      if (!mustUseProxy(media) && !directAttempted.current && streamUrl !== sourceUrl) {
+      const requiresAdvancedFallback = needsAdvancedPlayer(reason, diagnosticDetails);
+      if (!requiresAdvancedFallback && !mustUseProxy(media) && !directAttempted.current && streamUrl !== sourceUrl) {
         directAttempted.current = true;
         setStatus('Trying direct stream');
         setError('');
@@ -3132,22 +3886,143 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       if (tryNextPlaybackSource(reason, diagnosticDetails)) return;
       fallbackAttempted.current = true;
       primaryFailedRef.current = true;
-      if (needsAdvancedPlayer(reason, diagnosticDetails)) {
-        const hlsType = diagnosticDetails.hlsError?.type || '';
-        const hlsDetail = diagnosticDetails.hlsError?.details || '';
-        if (diagnosticDetails.audioDecodedByteCount === 0 || /no audio|audio codec/i.test(String(reason || ''))) {
-          setError('Video is playing, but Chromium could not decode the audio track. Try another audio track or another version of this stream.');
-        } else if (hlsType === 'networkError' || [2].includes(videoErrorCode)) {
-          setError('This stream could not be fetched. The provider may require headers, authentication, or a reachable proxy URL.');
-        } else if ([401, 403].includes(Number(diagnosticDetails.httpStatus || diagnosticDetails.hlsError?.response?.code || 0))) {
-          setError('This provider blocked the stream for the current account or request headers.');
-        } else if (String(hlsDetail).includes('manifest')) {
-          setError('This stream manifest could not be parsed by the in-app player.');
-        } else {
-          setError('This stream reached the in-app player, but Chromium did not decode video frames.');
+      setRecoveryInFlight(true);
+      if (requiresAdvancedFallback) {
+        const showAdvancedFailureMessage = (mpvError) => {
+          const hlsType = diagnosticDetails.hlsError?.type || '';
+          const hlsDetail = diagnosticDetails.hlsError?.details || '';
+          if (diagnosticDetails.audioDecodedByteCount === 0 || /no audio|audio codec/i.test(String(reason || ''))) {
+            setError('Video is playing, but Chromium could not decode the audio track. Try another audio track or another version of this stream.');
+          } else if (hlsType === 'networkError' || [2].includes(videoErrorCode)) {
+            setError('This stream could not be fetched. The provider may require headers, authentication, or a reachable proxy URL.');
+          } else if ([401, 403].includes(Number(diagnosticDetails.httpStatus || diagnosticDetails.hlsError?.response?.code || 0))) {
+            setError('This provider blocked the stream for the current account or request headers.');
+          } else if (String(hlsDetail).includes('manifest')) {
+            setError('This stream manifest could not be parsed by the in-app player.');
+          } else {
+            setError(mpvError || 'This stream reached the in-app player, but Chromium did not decode video frames.');
+          }
+          setStatus('Playback failed');
+          setExternalStatus('');
+        };
+
+        // Both failure modes this branch covers (hard codec failure and
+        // silent no-decoded-audio) are exactly what Nexora Player (mpv) is
+        // for. Try it instead of just reporting an error — the frame/audio
+        // watchdogs above can both land here close together for the same
+        // source, so dedupe on a launch key rather than firing twice.
+        const launchKey = `${sourceIndex}:${sourceUrl}`;
+        if (mpvLaunchInFlightRef.current && mpvLaunchKeyRef.current === launchKey) {
+          return;
         }
-        setStatus('Playback failed');
+        mpvLaunchInFlightRef.current = true;
+        mpvLaunchKeyRef.current = launchKey;
+
+        const transcodeResumeTime = media.type === 'live'
+          ? 0
+          : Math.max(0, Number(video.currentTime || media.resumeTime || media.progressSeconds || 0));
+
+        // Hand off fully to the fallback — leaving Chromium's current engine running here
+        // meant both engines decoded and played the same stream at once
+        // (duplicate/silent-vs-audible audio, wasted decode). Same teardown
+        // closePlayer() uses, minus onBack()/saveCurrentProgress() since the
+        // player itself is staying open, just switching engines.
+        if (hlsRef.current) {
+          hlsRef.current.stopLoad?.();
+          hlsRef.current.detachMedia?.();
+          hlsRef.current.destroy();
+          hlsRef.current = null;
+        }
+        if (dashRef.current) {
+          dashRef.current.reset();
+          dashRef.current = null;
+        }
+        if (mpegtsRef.current) {
+          mpegtsRef.current.pause?.();
+          mpegtsRef.current.unload?.();
+          mpegtsRef.current.detachMediaElement?.();
+          mpegtsRef.current.destroy();
+          mpegtsRef.current = null;
+        }
+        video.pause();
+        video.removeAttribute('src');
+        video.srcObject = null;
+
+        setStatus(transcodeActiveRef.current ? 'Loading' : 'Buffering');
+        setIsLiveBuffering(!transcodeActiveRef.current);
         setExternalStatus('');
+
+        const candidates = playbackSources
+          .map((url) => ({ url, headers: streamHeaders }))
+          .filter((candidate) => candidate.url);
+
+        void (async () => {
+          let result;
+          if (!transcodeActiveRef.current && !transcodeLaunchInFlightRef.current && window.nexora?.startTranscodedPlayback) {
+            const transcodeStartedAt = getPerfNow();
+            transcodeLaunchInFlightRef.current = true;
+            try {
+              result = await window.nexora.startTranscodedPlayback({
+                url: sourceUrl,
+                title: media.seriesTitle || media.title || 'Nexora',
+                mediaType: media.type || 'unknown',
+                headers: streamHeaders,
+                startTime: transcodeResumeTime,
+                audioTrack: Math.max(0, selectedAudioTrack),
+              });
+            } catch {
+              result = { ok: false };
+            }
+            transcodeLaunchInFlightRef.current = false;
+            console.info('NEXORA_TRANSCODE_METRIC', {
+              phase: 'startup-ready',
+              elapsedMs: Math.round(getPerfNow() - transcodeStartedAt),
+              mediaType: media.type || 'unknown',
+              streamId: getSafeMediaStreamId(media),
+              startTime: transcodeResumeTime,
+              manager: result?.metrics || null,
+              ok: Boolean(result?.ok && result?.url),
+            });
+            if (result?.ok && result.url) {
+              transcodeActiveRef.current = true;
+              transcodeStartOffsetRef.current = Number(result.startTime || 0);
+              transcodePipelineMetricRef.current = {
+                startedAt: getPerfNow(),
+                targetTime: transcodeResumeTime,
+                manager: result.metrics || null,
+                logged: new Set(),
+              };
+              mpvLaunchInFlightRef.current = false;
+              activePlaybackEngineRef.current = 'none';
+              setStatus('Loading optimized stream');
+              setRecoveryInFlight(false);
+              setError('');
+              setPlaybackFailureDetails(null);
+              setStreamUrl(result.url);
+              return;
+            }
+          }
+
+          try {
+            result = await window.nexora?.startMpvPlayback?.({
+              url: sourceUrl,
+              title: media.seriesTitle || media.title || 'Nexora',
+              mediaType: media.type || 'unknown',
+              headers: streamHeaders,
+              candidates: candidates.length ? candidates : [{ url: sourceUrl, headers: streamHeaders }],
+            });
+          } catch {
+            result = { ok: false };
+          }
+          if (!result?.ok) {
+            mpvLaunchInFlightRef.current = false;
+            setRecoveryInFlight(false);
+            showAdvancedFailureMessage(result?.error);
+          }
+          // On success, onPlaybackEvent's 'status'/'starting' -> 'loaded'/
+          // 'error' handlers (already implemented above) own all subsequent
+          // UI state transitions.
+        })();
         return;
       }
       const httpStatus = Number(diagnosticDetails.httpStatus || hlsHttpStatus || 0);
@@ -3167,6 +4042,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       } else {
         setError('Stream could not be loaded. Check the playback diagnostics for the exact network, manifest, or media error.');
       }
+      setRecoveryInFlight(false);
       setStatus('Playback failed');
       setExternalStatus('');
     };
@@ -3179,25 +4055,130 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       void failPlayback('Timed out while loading stream metadata.', {
         readyState: video.readyState,
         networkState: video.networkState,
+        requiresAdvanced: media.type === 'live' || isAdvancedPlayerContainer(getMediaExtension(media, sourceUrl)),
+        postReadyFailure: primarySucceededRef.current,
       });
     }, media.type === 'movie' ? 15000 : media.type === 'live' ? 14000 : 20000);
 
     const startFrameWatchdog = () => {
       window.clearTimeout(frameWatchdog);
       window.clearTimeout(audioWatchdog);
-      if (!['movie', 'series'].includes(media.type)) return;
-      if (!isAdvancedPlayerContainer(getMediaExtension(media, sourceUrl))) return;
+      if (!['movie', 'series', 'live'].includes(media.type)) return;
+      const requiresAdvancedContainer = isAdvancedPlayerContainer(getMediaExtension(media, sourceUrl));
+      if (media.type !== 'live' && !requiresAdvancedContainer) return;
       frameWatchdog = window.setTimeout(() => {
-        if (video.paused || video.ended) return;
-        if (video.videoWidth > 0 && video.videoHeight > 0) return;
-        void failPlayback('Stream started but no video frames were decoded. The file may use an unsupported container or codec.', {
+        if (video.ended) return;
+        if (video.paused && !requiresAdvancedContainer) return;
+        const qualityMetrics = getVideoQualityMetrics(video);
+        const frameSample = sampleVideoFrameAppearance(video);
+        renderHealthRef.current.lastSample = frameSample;
+        const health = classifyPlaybackHealth({
+          paused: video.paused,
+          ended: video.ended,
+          readyState: video.readyState,
+          videoWidth: video.videoWidth,
+          videoHeight: video.videoHeight,
+          decodedFrames: qualityMetrics.decodedFrames,
+          presentedFrames: renderHealthRef.current.presentedFrames,
+          audioDecodedBytes: typeof video.webkitAudioDecodedByteCount === 'number'
+            ? video.webkitAudioDecodedByteCount
+            : null,
+          frameSample,
+        });
+        console.info('NEXORA_VIDEO_RENDER_HEALTH', {
+          phase: 'watchdog',
+          engine: playbackEngineAttempted,
+          mediaType: media.type || 'unknown',
+          streamId: getSafeMediaStreamId(media),
           readyState: video.readyState,
           networkState: video.networkState,
           videoWidth: video.videoWidth,
           videoHeight: video.videoHeight,
-          requiresAdvanced: isAdvancedPlayerContainer(getMediaExtension(media, sourceUrl)),
+          ...qualityMetrics,
+          presentedFrames: renderHealthRef.current.presentedFrames,
+          firstPresentedElapsedMs: renderHealthRef.current.firstPresentedAt
+            ? Math.round(renderHealthRef.current.firstPresentedAt - playbackStartupMetricRef.current.startedAt)
+            : null,
+          frameSample,
+          ...health,
         });
-      }, 4500);
+        const hasDimensions = video.videoWidth > 0 && video.videoHeight > 0;
+        const hasDecodedFrames = !Number.isFinite(qualityMetrics.decodedFrames) || qualityMetrics.decodedFrames > 0;
+        if (hasDimensions && (media.type !== 'live' || hasDecodedFrames)) return;
+        const reason = media.type === 'live'
+          ? 'Live stream is playing audio but no video frames were decoded by Chromium.'
+          : 'Stream started but no video frames were decoded. The file may use an unsupported container or codec.';
+        void failPlayback(reason, {
+          readyState: video.readyState,
+          networkState: video.networkState,
+          videoWidth: video.videoWidth,
+          videoHeight: video.videoHeight,
+          decodedFrames: qualityMetrics.decodedFrames,
+          droppedFrames: qualityMetrics.droppedFrames,
+          audioDecodedByteCount: typeof video.webkitAudioDecodedByteCount === 'number'
+            ? video.webkitAudioDecodedByteCount
+            : null,
+          requiresAdvanced: true,
+          postReadyFailure: true,
+        });
+      }, media.type === 'live' ? 6500 : 4500);
+    };
+
+    const observeFirstPresentedFrame = () => {
+      if (renderHealthRef.current.firstPresentedAt || frameCallbackId) return;
+      if (typeof video.requestVideoFrameCallback !== 'function') return;
+      frameCallbackId = video.requestVideoFrameCallback((_now, metadata = {}) => {
+        frameCallbackId = 0;
+        if (!attemptActive || renderHealthRef.current.firstPresentedAt) return;
+        const firstPresentedAt = getPerfNow();
+        const presentedFrames = Math.max(1, Number(metadata.presentedFrames || 1));
+        const qualityMetrics = getVideoQualityMetrics(video);
+        const frameSample = sampleVideoFrameAppearance(video);
+        renderHealthRef.current = { presentedFrames, firstPresentedAt, lastSample: frameSample };
+        const health = classifyPlaybackHealth({
+          paused: video.paused,
+          ended: video.ended,
+          readyState: video.readyState,
+          videoWidth: video.videoWidth,
+          videoHeight: video.videoHeight,
+          decodedFrames: qualityMetrics.decodedFrames,
+          presentedFrames,
+          audioDecodedBytes: typeof video.webkitAudioDecodedByteCount === 'number'
+            ? video.webkitAudioDecodedByteCount
+            : null,
+          frameSample,
+        });
+        logStartupMetric('first-video-frame', {
+          engine: playbackEngineAttempted,
+          mediaTime: Number(metadata.mediaTime || video.currentTime || 0),
+          presentedFrames,
+        });
+        logTranscodePipelinePhase('first-presented-frame', {
+          mediaTime: Number(metadata.mediaTime || video.currentTime || 0),
+          logicalMediaTime: transcodeStartOffsetRef.current + Number(metadata.mediaTime || video.currentTime || 0),
+          positionErrorMs: Math.round(1000 * (
+            transcodeStartOffsetRef.current
+            + Number(metadata.mediaTime || video.currentTime || 0)
+            - Number(transcodePipelineMetricRef.current?.targetTime || 0)
+          )),
+          presentedFrames,
+        });
+        console.info('NEXORA_VIDEO_RENDER_HEALTH', {
+          phase: 'first-presented-frame',
+          engine: playbackEngineAttempted,
+          mediaType: media.type || 'unknown',
+          streamId: getSafeMediaStreamId(media),
+          readyState: video.readyState,
+          networkState: video.networkState,
+          videoWidth: video.videoWidth,
+          videoHeight: video.videoHeight,
+          ...qualityMetrics,
+          presentedFrames,
+          firstPresentedElapsedMs: Math.round(firstPresentedAt - playbackStartupMetricRef.current.startedAt),
+          frameSample,
+          ...health,
+        });
+      });
     };
 
     // Chromium can successfully decode and display video while silently
@@ -3271,27 +4252,29 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         streamId: getSafeMediaStreamId(media),
       });
       playWhenReady();
-      startFrameWatchdog();
-      startAudioWatchdog();
     }
 
 	    const onLoadedMetadata = () => {
 	      logMovieVideoEvent('loadedmetadata');
 	      logLiveVideoEvent('loadedmetadata');
 	      logStartupMetric('loadedmetadata', { engine: playbackEngineAttempted });
+	      logTranscodePipelinePhase('hls-loadedmetadata');
 	      handleStreamReady('loadedmetadata');
 	    };
 	    const onLoadedData = () => {
 	      logMovieVideoEvent('loadeddata');
 	      logLiveVideoEvent('loadeddata');
 	      logStartupMetric('loadeddata', { engine: playbackEngineAttempted });
+	      logTranscodePipelinePhase('first-decoded-frame');
 	      handleStreamReady('loadeddata');
 	    };
-	    const onCanPlay = () => {
+    const onCanPlay = () => {
 	      logMovieVideoEvent('canplay');
 	      logLiveVideoEvent('canplay');
 	      logStartupMetric('canplay', { engine: playbackEngineAttempted });
+	      logTranscodePipelinePhase('hls-canplay');
 	      handleStreamReady('canplay');
+	      setIsLiveBuffering(false);
 	    };
     const onVideoError = async () => {
       logDebugObject('error', 'NEXORA_VIDEO_ELEMENT_ERROR', {
@@ -3321,9 +4304,11 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 	      logLiveVideoEvent('playing');
 	      window.clearTimeout(loadTimeout);
 	      logStartupMetric('playing', { engine: playbackEngineAttempted });
-	      markRealPlaybackStarted();
+	      logTranscodePipelinePhase('hls-playing');
+      markRealPlaybackStarted();
       setPlaybackActive(true);
       setIsLiveBuffering(false);
+      setRecoveryInFlight(false);
       setStatus('Playing');
       if (media.type === 'live' && video.playbackRate > 1 && video.playbackRate <= 1.1) {
         const metrics = getLivePlaybackMetrics(video, hlsRef.current);
@@ -3334,6 +4319,25 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       revealControls();
       startFrameWatchdog();
       startAudioWatchdog();
+      observeFirstPresentedFrame();
+      window.clearTimeout(renderSampleTimer);
+      renderSampleTimer = window.setTimeout(() => {
+        if (!attemptActive || delayedBlackLogged || !renderHealthRef.current.firstPresentedAt) return;
+        const frameSample = sampleVideoFrameAppearance(video);
+        renderHealthRef.current.lastSample = frameSample;
+        if (!frameSample.available || !frameSample.likelyBlack) return;
+        delayedBlackLogged = true;
+        console.warn('NEXORA_VIDEO_RENDER_HEALTH', {
+          phase: 'delayed-black-frame-check',
+          engine: playbackEngineAttempted,
+          mediaType: media.type || 'unknown',
+          streamId: getSafeMediaStreamId(media),
+          presentedFrames: renderHealthRef.current.presentedFrames,
+          frameSample,
+          visualState: 'presented-likely-black',
+          note: 'A frame reached the Chromium video element, but the sampled pixels remained nearly black.',
+        });
+      }, 2500);
     };
     const onVideoPause = () => {
       setPlaybackActive(false);
@@ -3343,14 +4347,14 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       logMovieVideoEvent('stalled');
       if (media.type === 'live') liveStalledCountRef.current += 1;
       logLiveVideoEvent('stalled');
-      if (media.type === 'live') setIsLiveBuffering(true);
+      setIsLiveBuffering(true);
       setStatus('Buffering');
     };
     const onVideoWaiting = () => {
       logMovieVideoEvent('waiting');
       if (media.type === 'live') liveWaitingCountRef.current += 1;
       logLiveVideoEvent('waiting');
-      if (media.type === 'live') setIsLiveBuffering(true);
+      setIsLiveBuffering(true);
       setStatus('Buffering');
     };
     const onVideoAbort = () => {
@@ -3435,7 +4439,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 
       const nextEpisodeCandidate = nextEpisodeRef.current;
       if (!nextEpisodeCandidate || nextEpisodePromptRef.current || dismissedNextPromptRef.current === media.id) return;
-      const duration = video.duration || media.duration || 0;
+      const duration = video.duration || knownMediaDuration || 0;
       if (!Number.isFinite(duration) || duration <= 0) return;
       const remainingSeconds = duration - (video.currentTime || 0);
       if (remainingSeconds > 20 || remainingSeconds < 0) return;
@@ -3456,7 +4460,15 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     video.addEventListener('ended', onVideoEnded);
     video.addEventListener('timeupdate', onVideoTimeUpdate);
 
-    if (isHlsStream && Hls.isSupported()) {
+    const requiresImmediateAdvancedPlayback = !transcodeActiveRef.current && isAdvancedPlayerContainer(extension);
+    if (requiresImmediateAdvancedPlayback) {
+      void failPlayback('This container requires Nexora in-app conversion.', {
+        readyState: video.readyState,
+        networkState: video.networkState,
+        requiresAdvanced: true,
+        postReadyFailure: true,
+      });
+    } else if (isHlsStream && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: isTrueLive,
@@ -3480,6 +4492,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         levelLoadingMaxRetry: media.type === 'live' ? 6 : 3,
         liveDurationInfinity: true,
         xhrSetup: (xhr) => {
+          if (transcodeActiveRef.current) return;
           for (const [headerName, headerValue] of Object.entries(streamHeaders)) {
             xhr.setRequestHeader(headerName, headerValue);
           }
@@ -3491,6 +4504,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       hls.attachMedia(video);
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        logTranscodePipelinePhase('hls-manifest-parsed');
         setHlsLevels(data?.levels?.length ? data.levels : hls.levels || []);
         if (isTrueLive) {
           hls.currentLevel = -1;
@@ -3538,6 +4552,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       });
 
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        logTranscodePipelinePhase('first-hls-fragment-buffered');
         if (media.type !== 'live') return;
         const metrics = getLivePlaybackMetrics(video, hls);
         const qualityMetrics = getVideoQualityMetrics(video);
@@ -3596,11 +4611,11 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
             Hls.ErrorDetails.BUFFER_NUDGE_ON_STALL,
             Hls.ErrorDetails.BUFFER_SEEK_OVER_HOLE,
           ]);
-          if (media.type === 'live' && bufferingDetails.has(data.details)) {
+          if (bufferingDetails.has(data.details)) {
             const metrics = getLivePlaybackMetrics(video, hls);
             setIsLiveBuffering(true);
             setStatus('Buffering');
-            logPlaybackDiagnostic('warn', 'Live TV HLS buffering event.', {
+            logPlaybackDiagnostic('warn', 'HLS buffering event.', {
               playbackState: 'hls-buffering',
               hlsError: getHlsErrorDiagnostics(data),
               hlsErrorAction: metrics.bufferLength > 0.75 ? 'wait-for-buffer' : 'delayed-startLoad',
@@ -3616,9 +4631,9 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
                 if (!attemptActive || hlsRef.current !== hls) return;
                 const nextMetrics = getLivePlaybackMetrics(video, hls);
                 if (nextMetrics.bufferLength > 0.75 && video.readyState >= 2) return;
-                hls.startLoad(-1);
+                hls.startLoad(isTrueLive ? -1 : video.currentTime || -1);
                 video.play().catch(() => {});
-              }, LIVE_HLS_SYNC_CONFIG.liveStallRecoveryDelayMs);
+              }, isTrueLive ? LIVE_HLS_SYNC_CONFIG.liveStallRecoveryDelayMs : 900);
             }
           }
           return;
@@ -3663,7 +4678,8 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         await failPlayback('Fatal HLS playback error.', { hlsError: data });
       });
     } else if (isDashStream) {
-      try {
+      void loadDashjs().then((dashjs) => {
+        if (!attemptActive) return;
         const dashPlayer = dashjs.MediaPlayer().create();
         dashRef.current = dashPlayer;
         dashPlayer.extend('RequestModifier', () => ({
@@ -3705,11 +4721,17 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
           handleStreamReady('dash-stream-initialized');
         });
         dashPlayer.initialize(video, streamUrl, true);
-      } catch (dashError) {
+      }).catch((dashError) => {
+        if (!attemptActive) return;
         void failPlayback('DASH initialization failed.', { dashError });
-      }
-    } else if (isMpegTsStream && mpegts.isSupported()) {
-      try {
+      });
+    } else if (isMpegTsStream) {
+      void loadMpegts().then((mpegts) => {
+        if (!attemptActive) return;
+        if (!mpegts.isSupported()) {
+          void failPlayback('MPEG-TS playback is not supported on this device.');
+          return;
+        }
         const mpegtsType = extension === 'flv' ? 'flv' : 'mpegts';
         const player = mpegts.createPlayer({
           type: mpegtsType,
@@ -3808,9 +4830,10 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
           }
           void failPlayback('MPEG-TS playback error.', { errorType, errorDetail, errorInfo });
         });
-      } catch (mpegtsError) {
+      }).catch((mpegtsError) => {
+        if (!attemptActive) return;
         void failPlayback('MPEG-TS initialization failed.', { mpegtsError });
-      }
+      });
     } else if (isHlsStream && video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = streamUrl;
       video.load();
@@ -3828,6 +4851,10 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       window.clearTimeout(loadTimeout);
       window.clearTimeout(frameWatchdog);
       window.clearTimeout(audioWatchdog);
+      window.clearTimeout(renderSampleTimer);
+      if (frameCallbackId && typeof video.cancelVideoFrameCallback === 'function') {
+        video.cancelVideoFrameCallback(frameCallbackId);
+      }
       video.removeEventListener('error', onVideoError);
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
       video.removeEventListener('loadeddata', onLoadedData);
@@ -3859,7 +4886,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         mpegtsRef.current = null;
       }
     };
-  }, [isDashStream, isHlsStream, isMpegTsStream, mediaPlaybackKey, playbackEngineMode, primaryFallbackRequested, sourceUrl, streamHeadersKey, streamUrl]);
+  }, [isDashStream, isHlsStream, isMpegTsStream, mediaPlaybackKey, playbackEngineMode, playbackRetryNonce, primaryFallbackRequested, sourceUrl, streamHeadersKey, streamUrl]);
 
   useEffect(() => {
     if (!nextEpisodePrompt) return undefined;
@@ -4143,6 +5170,14 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     });
   }
 
+  function retryCurrentSourceFromError() {
+    setStatus('Retrying stream');
+    setError('');
+    setPlaybackFailureDetails(null);
+    setExternalStatus('');
+    setPlaybackRetryNonce((current) => current + 1);
+  }
+
   const showPlayerNotice = useCallback((notice) => {
     setPlayerPanel('none');
     setPlayerNotice(notice);
@@ -4156,36 +5191,12 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 
   const openDownloadPaywall = useCallback(() => {
     setDownloadStatus('');
-    setSubscriptionOpen(false);
-    setDownloadPaywallOpen(true);
+    setSubscriptionOpen(true);
     revealControls(true);
   }, [revealControls]);
 
-  function openSubscriptionPackages() {
-    setDownloadPaywallOpen(false);
-    setSubscriptionOpen(true);
-    setSubscriptionStatus('');
-    setSubscriptionBusy(false);
-    setPurchasePlaceholderPlan(null);
-    revealControls(true);
-  }
-
   function closeSubscriptionPackages() {
-    setSubscriptionBusy(false);
-    setPurchasePlaceholderPlan(null);
     setSubscriptionOpen(false);
-  }
-
-  function handleSubscribe() {
-    const selectedPlan = PREMIUM_PLANS.find((plan) => plan.id === selectedPlanId);
-    setPurchasePlaceholderPlan(null);
-    setSubscriptionBusy(true);
-    setSubscriptionStatus('Preparing secure purchase flow...');
-    window.setTimeout(() => {
-      setSubscriptionBusy(false);
-      setSubscriptionStatus('');
-      setPurchasePlaceholderPlan(selectedPlan || null);
-    }, 520);
   }
 
   const startDownloadFlow = useCallback(async (downloadUrl) => {
@@ -4294,7 +5305,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       return;
     }
 
-    const shell = videoRef.current?.parentElement;
+    const shell = playerRootRef.current;
     if (!shell) {
       showPlayerNotice({
         eyebrow: 'Fullscreen',
@@ -4305,33 +5316,76 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       return;
     }
 
+    if (fullscreenTransitionRef.current) return;
+    fullscreenTransitionRef.current = true;
+    const entering = !document.fullscreenElement;
+    console.info('NEXORA_FULLSCREEN_REQUEST', {
+      action: entering ? 'enter' : 'exit',
+      mediaType: media.type || 'unknown',
+      engine: transcodeActiveRef.current ? 'ffmpeg-hls' : (playbackEngineRef.current || 'primary'),
+      mpvActive: Boolean(mpvActiveRef.current),
+    });
+
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
       } else {
         await shell.requestFullscreen();
       }
-    } catch {
+    } catch (error) {
+      console.warn('NEXORA_FULLSCREEN_FAILED', {
+        action: entering ? 'enter' : 'exit',
+        mediaType: media.type || 'unknown',
+        name: error?.name || 'Error',
+      });
       showPlayerNotice({
         eyebrow: 'Fullscreen',
         title: 'Fullscreen could not start',
         message: 'Your system blocked fullscreen for this attempt. Try again from the player controls.',
         actionLabel: 'Close',
       });
+    } finally {
+      fullscreenTransitionRef.current = false;
     }
-  }, [revealControls, showPlayerNotice]);
+  }, [media.type, revealControls, showPlayerNotice]);
 
-  const openPlayerPanel = useCallback((panel) => {
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      fullscreenTransitionRef.current = false;
+      console.info('NEXORA_FULLSCREEN_CHANGED', {
+        active: Boolean(document.fullscreenElement),
+        mediaType: media.type || 'unknown',
+        engine: transcodeActiveRef.current ? 'ffmpeg-hls' : (playbackEngineRef.current || 'primary'),
+        mpvActive: Boolean(mpvActiveRef.current),
+      });
+      revealControls(true);
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, [media.type, revealControls]);
+
+  const openPlayerPanel = useCallback((panel, trigger = null) => {
+    if (trigger && typeof trigger.focus === 'function') playerPanelTriggerRef.current = trigger;
     setPlayerPanel(panel);
     setPlayerNotice(null);
     setNextEpisodePrompt(null);
     revealControls(true);
   }, [revealControls]);
 
+  useEffect(() => {
+    if (playerPanel === 'none') return undefined;
+    const frame = window.requestAnimationFrame(() => {
+      playerRootRef.current
+        ?.querySelector('[data-player-panel-autofocus]')
+        ?.focus?.({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [playerPanel]);
+
   // Cast button handler: macOS opens the AirPlay panel backed by Bonjour
   // discovery. If this code ever runs in Safari/WebKit, the native picker is
   // still allowed, but Electron/Chromium reports it as undefined.
-  const openCastOrAirplay = useCallback(() => {
+  const openCastOrAirplay = useCallback((trigger = null) => {
     if (isMacPlatform) {
       const video = videoRef.current;
       if (typeof video?.webkitShowPlaybackTargetPicker === 'function') {
@@ -4343,16 +5397,18 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         }
       }
     }
-    openPlayerPanel('cast');
+    openPlayerPanel('cast', trigger);
   }, [isMacPlatform, openPlayerPanel]);
 
   function closePlayerPanel() {
+    const trigger = playerPanelTriggerRef.current;
     setPlayerPanel('none');
-    revealControls(true);
+    revealControls();
+    window.requestAnimationFrame(() => trigger?.isConnected && trigger.focus?.({ preventScroll: true }));
   }
 
   function playerPanelTitle() {
-    if (playerPanel === 'info') return 'Stream Info';
+    if (playerPanel === 'info') return 'Stream Details';
     if (playerPanel === 'subtitles') return 'Subtitles';
     if (playerPanel === 'audio') return 'Audio Track';
     if (playerPanel === 'cast') return isMacPlatform ? 'AirPlay' : 'Cast';
@@ -4386,10 +5442,10 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         return;
       }
 
-      if (event.key === 'BrowserBack' || event.key === 'Backspace' || event.key === 'Escape') {
+      if (event.key === 'BrowserBack') {
         event.preventDefault();
         if (playerPanel && playerPanel !== 'none') {
-          setPlayerPanel('none');
+          closePlayerPanel();
         } else {
           void closePlayer();
         }
@@ -4460,7 +5516,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 
       if (event.key === 'Escape') {
         if (playerPanel && playerPanel !== 'none') {
-          setPlayerPanel('none');
+          closePlayerPanel();
         } else {
           void closePlayer();
         }
@@ -4533,7 +5589,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   }, [revealControls]);
 
   const handlePlayerFocus = useCallback(() => {
-    revealControls(true);
+    revealControls();
   }, [revealControls]);
 
   useEffect(() => {
@@ -4564,6 +5620,8 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
   });
 
   useEffect(() => {
+    if (!PLAYER_DIAGNOSTICS_ENABLED) return;
+
     console.info('PLAYER_SHELL_RENDERED', {
       mediaType: media?.type || 'unknown',
       title: media?.seriesTitle || media?.title || 'Nexora',
@@ -4577,13 +5635,13 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
     <section
       ref={playerRootRef}
       tabIndex={-1}
-      className={`hls-player ${tvModeEnabled ? 'tv-mode' : 'desktop-mode'}`}
+      className={`hls-player content-${isSeriesContent ? 'series' : media.type === 'live' ? 'live' : 'movie'} ${isMpvPlaybackVisible ? 'engine-mpv' : 'engine-html5'} ${tvModeEnabled ? 'tv-mode' : 'desktop-mode'}`}
       onPointerMove={handlePlayerPointerMove}
       onFocus={handlePlayerFocus}
     >
       <video
         ref={videoRef}
-        className="video-surface"
+        className={`video-surface${isMpvPlaybackVisible ? ' native-hidden' : ''}`}
         playsInline
         x-webkit-airplay="allow"
         airplay="allow"
@@ -4596,7 +5654,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
       </div>
 
       <div className="player-overlay-layer">
-        {nextEpisodePrompt ? (
+        {isSeriesContent && nextEpisodePrompt ? (
           <section className="next-episode-popover" role="dialog" aria-label="Next episode">
             <button type="button" className="next-episode-close" onClick={dismissNextEpisodePrompt} aria-label="Dismiss next episode">
               <X size={16} />
@@ -4627,19 +5685,19 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
                   <small>{infoKind}</small>
                   <h2>{infoTitle}</h2>
                   <div className="player-metadata-chips">
-                    <span ref={infoStatusTextRef}>{statusRef.current || 'Ready'}</span>
-                    <span>{getMediaLanguageLabel(selectedProviderAudioVersion || media)}</span>
-                    <span>{infoCategory}</span>
+                    <span>{infoStreamType}</span>
+                    {infoResolution ? <span>{infoResolution}</span> : null}
+                    {infoCategory && infoCategory !== infoKind ? <span>{infoCategory}</span> : null}
                   </div>
                 </div>
                 <div className="player-info-grid">
                   {[
-                    ['Language', getMediaLanguageLabel(selectedProviderAudioVersion || media)],
-                    ['Category', infoCategory],
-                    ['Status', error ? 'Needs attention' : 'Ready'],
-                    ['Audio Tracks', audioTrackCount],
-                    ['Duration', infoDuration],
-                  ].map(([label, value]) => (
+                    ['Version', getMediaLanguageLabel(selectedProviderAudioVersion || media)],
+                    ['Quality', infoResolution || selectedQuality || 'Automatic'],
+                    ['Audio', audioTrackCount > 1 ? `${audioTrackCount} tracks` : 'Included'],
+                    ['Subtitles', (mpvActive ? mpvSubtitleTracks : subtitleTracks).length ? `${(mpvActive ? mpvSubtitleTracks : subtitleTracks).length} available` : 'Not supplied'],
+                    ...(media.type !== 'live' && infoDuration !== 'Unknown' ? [['Duration', infoDuration]] : []),
+                  ].filter(([, value]) => value).map(([label, value]) => (
                     <div className="player-info-card" key={label}>
                       <span>{label}</span>
                       <strong>{value}</strong>
@@ -4719,11 +5777,20 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
                   airplayActive ? (
                     <div className="player-cast-active">
                       <Cast size={30} />
-                      <h2>Casting via AirPlay</h2>
-                      <p>{media.seriesTitle || media.title || 'Now playing on your TV'}</p>
-                      <button type="button" className="player-cast-stop" onClick={() => setAirplayActive(false)}>
-                        Done
+                      <h2>
+                        {airplayStatus?.mode === 'native' && ['launching', 'choosing'].includes(airplayStatus?.state)
+                          ? 'Choose your TV in the Apple picker'
+                          : `AirPlaying to ${airplayStatus?.deviceName || 'your TV'}`}
+                      </h2>
+                      <p>
+                        {airplayStatus?.mode === 'native' && ['launching', 'choosing'].includes(airplayStatus?.state)
+                          ? 'Use the native window to select your Samsung TV and enter its pairing code.'
+                          : (media.seriesTitle || media.title || 'Now playing on your TV')}
+                      </p>
+                      <button type="button" className="player-cast-stop" onClick={stopAirplay}>
+                        Stop AirPlay
                       </button>
+                      {airplayError ? <p className="player-cast-error">{airplayError}</p> : null}
                     </div>
                   ) : (
                     <>
@@ -4738,6 +5805,15 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
                         <button type="button" className="player-cast-scan-button" onClick={startAirplayScan} disabled={airplayScanning}>
                           <RotateCw size={16} className={airplayScanning ? 'player-cast-spin' : ''} />
                           {airplayScanning ? 'Scanning...' : 'Scan for AirPlay'}
+                        </button>
+                        <button
+                          type="button"
+                          className="player-cast-scan-button"
+                          onClick={startNativeAirplay}
+                          disabled={Boolean(airplayConnectingId)}
+                        >
+                          <Cast size={16} />
+                          {airplayConnectingId === 'native' ? 'Opening Apple picker...' : 'Use Apple AirPlay pairing'}
                         </button>
                       </div>
 
@@ -4776,6 +5852,7 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
                     <button type="button" className="player-cast-stop" onClick={stopCasting}>
                       Stop casting
                     </button>
+                    {castError ? <p className="player-cast-error">{castError}</p> : null}
                   </div>
                 ) : (
                   <>
@@ -4821,60 +5898,53 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
 
             {playerPanel === 'settings' ? (
               <div className="player-menu-content player-settings-panel">
-                <section className="player-settings-group">
-                  <strong>Playback</strong>
-                  <div className="player-settings-row">
-                    {[0.75, 1, 1.25, 1.5, 2].map((rate) => (
-                      <button
-                        type="button"
-                        key={rate}
-                        className={playbackRate === rate ? 'active' : ''}
-                        onClick={() => setPlaybackSpeed(rate)}
-                      >
-                        {rate}x
-                      </button>
-                    ))}
-                  </div>
-                </section>
-                <section className="player-settings-group">
-                  <strong>Display Mode</strong>
-                  <div className="player-settings-row">
-                    <button
-                      type="button"
-                      className={!tvModeEnabled ? 'active' : ''}
-                      onClick={() => setDisplayMode('desktop')}
-                    >
-                      Desktop
-                    </button>
-                    <button
-                      type="button"
-                      className={tvModeEnabled ? 'active' : ''}
-                      onClick={() => setDisplayMode('tv')}
-                    >
-                      TV Mode
-                    </button>
-                  </div>
-                  <p className="player-settings-note">TV Mode uses fullscreen playback, larger controls and remote-friendly keys.</p>
-                </section>
-                <section className="player-settings-group">
-                  <strong>Quality</strong>
-                  {hasQualitySelection ? (
-                    <div className="player-settings-row">
-                      {qualityOptions.map((quality) => (
+                {media.type !== 'live' ? (
+                  <section className="player-settings-group">
+                    <div className="player-settings-heading">
+                      <span className="player-settings-icon"><Gauge size={18} /></span>
+                      <span>
+                        <strong>Playback speed</strong>
+                        <small>Applies to this video only</small>
+                      </span>
+                    </div>
+                    <div className="player-settings-row player-speed-options">
+                      {[0.75, 1, 1.25, 1.5, 2].map((rate) => (
                         <button
                           type="button"
-                          key={quality}
-                          className={selectedQuality === quality ? 'active' : ''}
-                          onClick={() => setPlaybackQuality(quality)}
+                          key={rate}
+                          className={playbackRate === rate ? 'active' : ''}
+                          aria-pressed={playbackRate === rate}
+                          onClick={() => setPlaybackSpeed(rate)}
                         >
-                          {quality}
+                          <strong>{rate}x</strong>
+                          {rate === 1 ? <small>Normal</small> : null}
                         </button>
                       ))}
                     </div>
-                  ) : (
-                    <p className="player-settings-note">Quality selection unavailable for this stream.</p>
-                  )}
-                </section>
+                  </section>
+                ) : null}
+                {hasQualitySelection ? <section className="player-settings-group">
+                  <div className="player-settings-heading">
+                    <span className="player-settings-icon"><SlidersHorizontal size={18} /></span>
+                    <span>
+                      <strong>Video quality</strong>
+                      <small>Choose a level supplied by this stream</small>
+                    </span>
+                  </div>
+                  <div className="player-settings-row player-quality-options">
+                    {qualityOptions.map((quality) => (
+                      <button
+                        type="button"
+                        key={quality}
+                        className={selectedQuality === quality ? 'active' : ''}
+                        aria-pressed={selectedQuality === quality}
+                        onClick={() => setPlaybackQuality(quality)}
+                      >
+                        {quality}
+                      </button>
+                    ))}
+                  </div>
+                </section> : null}
               </div>
             ) : null}
 
@@ -4905,196 +5975,246 @@ export default function HlsPlayer({ media, settings = {}, onBack, onProgress, on
         ) : null}
       </div>
 
-      {downloadPaywallOpen ? (
-        <div className="subscription-backdrop download-paywall-backdrop" onClick={() => setDownloadPaywallOpen(false)}>
-          <section className="subscription-modal download-paywall-modal" onClick={(event) => event.stopPropagation()} aria-label="Downloads require Nexora Plus">
-            <button type="button" className="subscription-close" onClick={() => setDownloadPaywallOpen(false)} aria-label="Close download paywall">
-              <X size={18} />
-            </button>
-            <header className="subscription-hero">
-              <div className="subscription-logo-frame">
-                <NexoraLogo theme={settings.nexoraTheme || getStoredNexoraTheme()} />
-              </div>
-              <span className="eyebrow">Offline Downloads</span>
-              <h2>Downloads are available with Nexora Plus.</h2>
-              <p>Choose a package to unlock offline downloads. Playback stays available without Plus.</p>
-            </header>
-            <div className="download-paywall-actions">
-              <button type="button" className="primary-button subscription-continue" onClick={openSubscriptionPackages}>
-                View Packages
-              </button>
-              <button type="button" className="ghost-button" onClick={() => setDownloadPaywallOpen(false)}>
-                Maybe Later
-              </button>
-            </div>
-            <p className="subscription-note">The download will use the currently selected movie or episode language/version.</p>
-          </section>
-        </div>
-      ) : null}
-
       {subscriptionOpen ? (
-        <div className="subscription-backdrop" onClick={closeSubscriptionPackages}>
-          <section className="subscription-modal" onClick={(event) => event.stopPropagation()} aria-label="Nexora Plus plans">
-            <button type="button" className="subscription-close" onClick={closeSubscriptionPackages} aria-label="Close subscription plans">
-              <X size={18} />
-            </button>
-            <header className="subscription-hero">
-              <div className="subscription-logo-frame">
-                <NexoraLogo theme={settings.nexoraTheme || getStoredNexoraTheme()} />
-              </div>
-              <span className={hasRealNexoraPlusPackage(settings) ? 'plan-badge premium' : 'plan-badge'}>
-                {hasRealNexoraPlusPackage(settings) ? 'PREMIUM' : 'FREE'}
-              </span>
-              <h2>Choose a Nexora plan</h2>
-              <p>Premium unlocks app convenience features only. Nexora does not sell or include channels, movies or TV content.</p>
-            </header>
-
-            {purchasePlaceholderPlan ? (
-              <section className="purchase-placeholder-panel" aria-label="Purchase coming soon">
-                <span className="purchase-placeholder-icon" aria-hidden="true" />
-                <h3>Purchase flow coming soon.</h3>
-                <p>{purchasePlaceholderPlan.name} will unlock offline downloads and premium tools when checkout is connected.</p>
-                <div className="purchase-placeholder-actions">
-                  <button type="button" className="primary-button subscription-continue" onClick={() => setPurchasePlaceholderPlan(null)}>
-                    Back to Packages
-                  </button>
-                  <button type="button" className="ghost-button" onClick={closeSubscriptionPackages}>
-                    Maybe Later
-                  </button>
-                </div>
-              </section>
-            ) : (
-              <>
-                <div className="account-plan-cards">
-                  {PREMIUM_PLANS.map((plan) => (
-                    <button
-                      type="button"
-                      key={plan.id}
-                      className={`account-plan-card${selectedPlanId === plan.id ? ' selected' : ''}${plan.recommended ? ' recommended' : ''}`}
-                      onClick={() => setSelectedPlanId(plan.id)}
-                      aria-pressed={selectedPlanId === plan.id}
-                    >
-                      <span className="account-plan-card-top">
-                        <span>
-                          <strong>{plan.name}</strong>
-                          <small>{plan.period}</small>
-                        </span>
-                        {plan.badge ? <em>{plan.badge}</em> : null}
-                      </span>
-                      <span className="account-plan-price">{plan.price}</span>
-                      {plan.subtitle ? <span className="account-plan-subtitle">{plan.subtitle}</span> : null}
-                      <span className="account-plan-features">
-                        {plan.features.map((feature) => (
-                          <span key={feature}>
-                            <CheckCircle2 size={15} />
-                            {feature}
-                          </span>
-                        ))}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                {subscriptionStatus ? <p className="subscription-status">{subscriptionStatus}</p> : null}
-
-                <div className="subscription-actions">
-                  <button type="button" className="primary-button subscription-continue" onClick={handleSubscribe} disabled={subscriptionBusy}>
-                    {subscriptionBusy ? 'Preparing...' : 'Continue'}
-                  </button>
-                  <button type="button" className="ghost-button" onClick={closeSubscriptionPackages}>
-                    Not now
-                  </button>
-                </div>
-              </>
-            )}
-          </section>
-        </div>
+        <PremiumUpgradeModal
+          user={user}
+          settings={settings}
+          onClose={closeSubscriptionPackages}
+          onUpdateSettings={onUpdateSettings}
+        />
       ) : null}
 
       <div className="player-chrome">
         <div className="player-topbar">
-          <button type="button" className="player-icon-button" onClick={handleBackClick} title="Back to library">
+          <button type="button" className="player-icon-button" onClick={handleBackClick} aria-label="Back to library">
             <ChevronLeft size={22} />
           </button>
           <div>
-            <h1>{media.title}</h1>
-            <p>{formatPlayerSubtitle(media.subtitle || media.category)} · <span ref={statusTextRef}>{statusRef.current}</span></p>
-            {media.type === 'live' && (xtreamEpgInfo?.now || media.metadata?.epgNow) ? (
+            <h1>{playerHeaderTitle}</h1>
+            <p>{playerHeaderSubtitle}{playerHeaderSubtitle ? ' · ' : ''}<span ref={statusTextRef}>{statusRef.current}</span></p>
+            {media.type === 'live' && (xtreamEpgInfo?.current || media.metadata?.epgNow) ? (
               <p className="player-epg-line">
-                Now: {xtreamEpgInfo?.now || media.metadata.epgNow}
-                {(xtreamEpgInfo?.next || media.metadata.epgNext) ? ` · Next: ${xtreamEpgInfo?.next || media.metadata.epgNext}` : ''}
+                <strong>{xtreamEpgInfo?.current?.title || media.metadata.epgNow}</strong>
+                {formatEpgTimeRange(xtreamEpgInfo?.current) ? ` · ${formatEpgTimeRange(xtreamEpgInfo.current)}` : ''}
+                {(xtreamEpgInfo?.next?.title || media.metadata.epgNext) ? ` · Next: ${xtreamEpgInfo?.next?.title || media.metadata.epgNext}` : ''}
               </p>
             ) : null}
           </div>
         </div>
 
         <div className="player-center">
-          {media.type === 'live' && !error ? (
-            <div className="live-buffering-indicator" ref={liveBufferingElRef} hidden={!isLiveBufferingRef.current} role="status" aria-live="polite">
+          {!error || recoveryInFlight ? (
+            <div className="live-buffering-indicator nexora-player-state-card is-loading" ref={liveBufferingElRef} hidden={!isLiveBufferingRef.current} role="status" aria-live="polite">
               <span className="live-buffering-spinner" aria-hidden="true" />
-              <strong>Buffering live stream</strong>
-              <small>Holding a little more video to smooth playback</small>
+              <span className="eyebrow">Nexora Playback</span>
+              <strong>{transcodeLaunchInFlightRef.current ? 'Loading' : 'Buffering'}</strong>
+              <small>{media.type === 'live' ? 'Holding a little more video to smooth playback' : 'Playback will continue automatically'}</small>
             </div>
           ) : null}
 
-          {error && !isMpvPlaybackVisible ? (
-            <div className="player-error premium-player-error player-failed-card">
-              <span className="eyebrow">Nexora Playback</span>
-              <strong>{error === 'OFFLINE_NO_CONNECTION' ? "You're offline" : 'This stream could not be played.'}</strong>
-              <span>{getSafePlaybackErrorMessage(externalStatus || error, playbackFailureDetails)}</span>
-              <div className="player-error-actions">
-                <button type="button" className="tool-button" onClick={() => void closePlayer()}>
-                  <ChevronLeft size={17} />
-                  Back to details
-                </button>
-                {error === 'OFFLINE_NO_CONNECTION' ? (
-                  <button type="button" className="tool-button" onClick={() => setOfflineRetryNonce((current) => current + 1)}>
-                    <RotateCcw size={17} />
-                    Retry
-                  </button>
-                ) : (
-                  <>
-                    <button type="button" className="tool-button" onClick={tryAnotherSourceFromError}>
-                      <RotateCcw size={17} />
-                      Try another source
-                    </button>
-                    <button type="button" className="tool-button" onClick={() => openPlayerPanel('settings')}>
-                      <SettingsIcon size={17} />
-                      Settings
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
+          {shouldShowTerminalPlaybackError({ error, recoveryInFlight }) && !isMpvPlaybackVisible ? (
+            <PlayerStateCard
+              kind={error === 'OFFLINE_NO_CONNECTION' ? 'offline' : 'error'}
+              title={error === 'OFFLINE_NO_CONNECTION' ? "You're offline" : 'This stream could not be played.'}
+              message={getSafePlaybackErrorMessage(
+                externalStatus || error,
+                playbackFailureDetails,
+                hasAlternatePlaybackSource,
+              )}
+              mediaType={media.type}
+              onBack={() => void closePlayer()}
+              onRetry={error === 'OFFLINE_NO_CONNECTION'
+                ? () => setOfflineRetryNonce((current) => current + 1)
+                : playerRecovery.primaryAction === 'alternate'
+                  ? tryAnotherSourceFromError
+                  : retryCurrentSourceFromError}
+              retryLabel={playerRecovery.retryLabel}
+              onSettings={error === 'OFFLINE_NO_CONNECTION' || (media.type === 'live' && !hasQualitySelection)
+                ? undefined
+                : (event) => openPlayerPanel('settings', event?.currentTarget)}
+              onFullscreen={playerRecovery.showFullscreen ? toggleFullscreen : undefined}
+            />
           ) : null}
         </div>
 
-        {!error || isMpvPlaybackVisible ? (
+        {shouldShowTerminalPlaybackError({ error, recoveryInFlight }) && !isMpvPlaybackVisible ? (
+          <footer className="nexora-player-state-footer" aria-label="Playback state">
+            <span className={media.type === 'live' ? 'is-live' : ''}>{media.type === 'live' ? 'LIVE' : media.type}</span>
+            <strong>Playback unavailable</strong>
+            <small>{playerRecovery.footerMessage}</small>
+          </footer>
+        ) : null}
+
+        {(!shouldShowTerminalPlaybackError({ error, recoveryInFlight })) && !isMpvPlaybackVisible ? (
           <PlayerControlsPanel
-              videoRef={videoRef}
-              mediaDuration={media.duration || 0}
-              isLive={media.type === 'live'}
-              bufferedEnd={bufferedEnd}
-              downloadStatus={downloadStatus}
-              hasEpisodeNavigation={hasEpisodeNavigation}
-              previousSeasonEpisode={previousSeasonEpisode}
-              nextSeasonEpisode={nextSeasonEpisode}
-              onRevealControls={revealControls}
-              onPreviousEpisode={playPreviousEpisode}
-              onNextEpisode={playNextEpisode}
-              onDownloadMedia={handleDownloadMedia}
-              onOpenPanel={openPlayerPanel}
-              onToggleFullscreen={toggleFullscreen}
-              isMpvActive={mpvActive}
-              mpvControlsRef={mpvControlsRef}
-              onMpvCommand={sendMpvCommand}
-              onFlashFeedback={flashFeedback}
-              isMacPlatform={isMacPlatform}
-              airplayActive={airplayActive}
-              onOpenCast={openCastOrAirplay}
-            />
+            videoRef={videoRef}
+            mediaDuration={knownMediaDuration}
+            isLive={media.type === 'live'}
+            bufferedEnd={bufferedEnd + transcodeStartOffsetRef.current}
+            downloadStatus={downloadStatus}
+            onRevealControls={revealControls}
+            onDownloadMedia={handleDownloadMedia}
+            canDownloadMedia={canDownloadMedia}
+            onOpenPanel={openPlayerPanel}
+            onToggleFullscreen={toggleFullscreen}
+            isMpvActive={mpvActive}
+            mpvControlsRef={mpvControlsRef}
+            mpvControlRevision={mpvControlRevision}
+            onMpvCommand={sendMpvCommand}
+            onFlashFeedback={flashFeedback}
+            isMacPlatform={isMacPlatform}
+            airplayActive={airplayActive}
+            airplayStatus={airplayStatus}
+            airplayControlsRef={airplayControlsRef}
+            onAirplayCommand={sendAirplayCommand}
+            castActive={Boolean(castStatus?.active)}
+            castControlsRef={castControlsRef}
+            onCastCommand={sendCastCommand}
+            onOpenCast={openCastOrAirplay}
+            hasSubtitleSelection={(mpvActive ? mpvSubtitleTracks.length : subtitleTracks.length) > 0}
+            hasAudioSelection={audioMenuItems.length > 1}
+            hasQualitySelection={hasQualitySelection}
+            audioLabel={selectedProviderAudioVersion ? getMediaLanguageLabel(selectedProviderAudioVersion) : ''}
+            qualityLabel={selectedQuality}
+            timeOffset={transcodeStartOffsetRef.current}
+            isTranscoded={transcodeActiveRef.current}
+            onTranscodeSeek={restartTranscodedPlayback}
+          />
         ) : null}
       </div>
+
+      {!isMpvPlaybackVisible ? (
+        <>
+          {shouldShowSeriesQueue(media.type, episodePanelEpisodes.length) ? <aside className="reference-player-rail" aria-label="Up next">
+            <header>
+              <h2>Up Next</h2>
+              {availableSeasonNumbers.length > 1 ? (
+                <label className="reference-player-season-select">
+                  <span className="sr-only">Select season</span>
+                  <select
+                    aria-label="Select season"
+                    value={String(railSeasonNumber)}
+                    onChange={(event) => setSelectedEpisodeSeason(Number(event.target.value) || currentSeasonNumber)}
+                  >
+                    {availableSeasonNumbers.map((season) => (
+                      <option key={season} value={season}>Season {season}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <span>Season {railSeasonNumber}</span>
+              )}
+            </header>
+            <div className="reference-player-episodes">
+              {(episodePanelEpisodes.length ? episodePanelEpisodes : [media]).map((episode, index) => {
+                const active = episode.id === media.id;
+                const progressPercent = getEpisodeProgressPercent(active ? {
+                  ...episode,
+                  progressSeconds: media.progressSeconds || media.resumeTime || episode.progressSeconds,
+                } : episode);
+                const completed = progressPercent >= 99.5;
+                return (
+                  <button
+                    type="button"
+                    key={episode.id || `${getEpisodeLabel(episode)}-${index}`}
+                    className={active ? 'active' : ''}
+                    aria-current={active ? 'true' : undefined}
+                    onClick={() => (episode.id === media.id ? revealControls() : playEpisode(episode, { resumeTime: 0 }))}
+                  >
+                    <span className="reference-episode-art">
+                      <EpisodeArtwork episode={episode} fallbackArtwork={media.seriesArtworkUrl || getArtwork(media)} />
+                      <i><Play size={13} fill="currentColor" /></i>
+                    </span>
+                    <span>
+                      <strong>{index + 1}. {getEpisodeTitle(episode)}</strong>
+                      <small>
+                        {getEpisodeLabel(episode)}
+                        {getMediaDuration(episode) ? ` · ${Math.round(getMediaDuration(episode) / 60)}m` : ''}
+                        {active ? ' · Playing' : completed ? ' · Watched' : ''}
+                      </small>
+                      {progressPercent > 0 ? <em aria-label={`${Math.round(progressPercent)}% watched`}><b style={{ width: `${progressPercent}%` }} /></em> : null}
+                    </span>
+                    {active ? <MoreVertical size={16} /> : completed ? <CheckCircle2 size={16} /> : <span aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+          </aside> : null}
+
+          {media.type !== 'live' ? <section className="reference-player-metadata">
+            <h2>{media.seriesTitle || media.title}</h2>
+            <p>{[media.category, media.year || media.metadata?.year, media.type === 'series' ? `Season ${media.seasonNumber || 1}` : media.type].filter(Boolean).join(' • ')}</p>
+            {media.description || media.plot || media.metadata?.plot ? (
+              <small>{media.description || media.plot || media.metadata?.plot}</small>
+            ) : null}
+            <div>
+              <button
+                type="button"
+                className={isFavorite ? 'active' : ''}
+                onClick={() => onToggleFavorite?.(media)}
+                aria-pressed={isFavorite}
+              >
+                <Plus size={17} /> {isFavorite ? 'In Watchlist' : 'Watchlist'}
+              </button>
+            </div>
+          </section> : null}
+        </>
+      ) : null}
+
+      {isMpvPlaybackVisible ? (
+        // Deliberately a SIBLING of .player-chrome, not nested inside it —
+        // .player-chrome is opacity:0 by default and only fades to 1 on
+        // hover/focus (an ancestor's opacity can't be undone by a child in
+        // CSS), which would make this strip invisible by default too. This
+        // has to stay visible unconditionally: mpv's window is sized to sit
+        // only above this strip (see getMpvWindowBounds), and mouse
+        // movement over that region never reaches this window's DOM at all,
+        // so there's no hover signal to reveal it even if it could.
+        <div className="mpv-control-strip">
+          <button
+            type="button"
+            className="player-icon-button mpv-strip-back-button"
+            onClick={handleBackClick}
+            aria-label="Back to library"
+          >
+            <ChevronLeft size={22} />
+          </button>
+          <PlayerControlsPanel
+            videoRef={videoRef}
+            mediaDuration={knownMediaDuration}
+            isLive={media.type === 'live'}
+            bufferedEnd={bufferedEnd + transcodeStartOffsetRef.current}
+            downloadStatus={downloadStatus}
+            onRevealControls={revealControls}
+            onDownloadMedia={handleDownloadMedia}
+            canDownloadMedia={canDownloadMedia}
+            onOpenPanel={openPlayerPanel}
+            onToggleFullscreen={toggleFullscreen}
+            isMpvActive={mpvActive}
+            mpvControlsRef={mpvControlsRef}
+            mpvControlRevision={mpvControlRevision}
+            onMpvCommand={sendMpvCommand}
+            onFlashFeedback={flashFeedback}
+            isMacPlatform={isMacPlatform}
+            airplayActive={airplayActive}
+            airplayStatus={airplayStatus}
+            airplayControlsRef={airplayControlsRef}
+            onAirplayCommand={sendAirplayCommand}
+            castActive={Boolean(castStatus?.active)}
+            castControlsRef={castControlsRef}
+            onCastCommand={sendCastCommand}
+            onOpenCast={openCastOrAirplay}
+            hasSubtitleSelection={(mpvActive ? mpvSubtitleTracks.length : subtitleTracks.length) > 0}
+            hasAudioSelection={audioMenuItems.length > 1}
+            hasQualitySelection={hasQualitySelection}
+            audioLabel={selectedProviderAudioVersion ? getMediaLanguageLabel(selectedProviderAudioVersion) : ''}
+            qualityLabel={selectedQuality}
+            timeOffset={transcodeStartOffsetRef.current}
+            isTranscoded={transcodeActiveRef.current}
+            onTranscodeSeek={restartTranscodedPlayback}
+          />
+        </div>
+      ) : null}
     </section>
   );
 }

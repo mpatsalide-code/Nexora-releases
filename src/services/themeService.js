@@ -1,7 +1,7 @@
 const THEME_STORAGE_KEY = 'nexora:theme';
 const DEFAULT_THEME = 'classic';
-const MASTER_LOGO_PATH = './assets/logos/nexora-luxury-wordmark.png';
-const FALLBACK_LOGO_PATH = './assets/logos/nexora-luxury-wordmark.png';
+const MASTER_LOGO_PATH = './assets/logos/nexora-wordmark-light.png';
+const FALLBACK_LOGO_PATH = './assets/logos/nexora-wordmark-color.png';
 const LEGACY_THEME_ALIASES = {
   purple: 'classic',
   blue: 'ocean',
@@ -36,23 +36,27 @@ function mixHex(hexA, hexB, weight = 0.5) {
 export const NEXORA_THEME_OPTIONS = [
   {
     id: 'classic',
-    displayName: 'Nexora Classic',
-    accentColor: '#A855F7',
+    displayName: 'Classic',
+    accentColor: '#3157FF',
+    secondaryColor: '#7353FF',
   },
   {
     id: 'ocean',
-    displayName: 'Nexora Ocean',
+    displayName: 'Ocean',
     accentColor: '#00B7FF',
+    secondaryColor: '#377DFF',
   },
   {
     id: 'forest',
-    displayName: 'Nexora Forest',
+    displayName: 'Forest',
     accentColor: '#2FA36B',
+    secondaryColor: '#53CFA0',
   },
   {
     id: 'midnight',
     displayName: 'Midnight',
     accentColor: '#8FA3BF',
+    secondaryColor: '#6478A8',
   },
 ].map((theme) => ({
   ...theme,
@@ -62,6 +66,7 @@ export const NEXORA_THEME_OPTIONS = [
   accentBorder: rgba(theme.accentColor, 0.32),
   accentAlt: mixHex(theme.accentColor, '#ffffff', 0.42),
   accentStrong: mixHex(theme.accentColor, '#0b1220', 0.34),
+  accentHover: mixHex(theme.accentColor, '#ffffff', 0.14),
 }));
 
 export const NEXORA_THEMES = Object.fromEntries(
@@ -103,6 +108,14 @@ export function applyNexoraTheme(theme) {
   root.style.setProperty('--accent-soft', nextTheme.accentSoft);
   root.style.setProperty('--accent-border', nextTheme.accentBorder);
   root.style.setProperty('--accent-alt', nextTheme.accentAlt);
+  root.style.setProperty('--nx-color-primary', nextTheme.accentColor);
+  root.style.setProperty('--nx-color-primary-hover', nextTheme.accentHover);
+  root.style.setProperty('--nx-color-secondary', nextTheme.secondaryColor);
+  root.style.setProperty('--nx-color-accent-soft', nextTheme.accentSoft);
+  root.style.setProperty('--nx-color-border-active', nextTheme.accentBorder);
+  root.style.setProperty('--nx-shadow-active', `inset 0 0 28px ${rgba(nextTheme.accentColor, 0.1)}`);
+  root.style.setProperty('--nx-focus-ring', `0 0 0 3px ${rgba(nextTheme.accentColor, 0.2)}`);
+  root.style.setProperty('--nx-accent-gradient', `linear-gradient(135deg, ${nextTheme.accentColor}, ${nextTheme.secondaryColor})`);
   return nextTheme.id;
 }
 

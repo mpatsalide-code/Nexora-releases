@@ -1,0 +1,75 @@
+:root {
+  color-scheme: dark;
+
+  /* Core surfaces */
+  --nx-color-app-bg: #030914;
+  --nx-color-sidebar-bg: rgba(3, 10, 22, 0.94);
+  --nx-color-surface: rgba(7, 15, 31, 0.84);
+  --nx-color-surface-elevated: rgba(8, 17, 36, 0.92);
+  --nx-color-surface-soft: rgba(255, 255, 255, 0.055);
+
+  /* Brand and interaction */
+  --nx-color-primary: #3157ff;
+  --nx-color-primary-hover: #4568ff;
+  --nx-color-secondary: #7353ff;
+  --nx-color-accent-soft: rgba(61, 83, 226, 0.24);
+
+  /* Typography */
+  --nx-color-text-primary: #f3f6ff;
+  --nx-color-text-secondary: rgba(220, 228, 247, 0.68);
+  --nx-color-text-muted: rgba(210, 220, 243, 0.5);
+  --nx-font-family: "Avenir Next", "Segoe UI Variable", "Segoe UI", sans-serif;
+  --nx-font-size-xs: 0.625rem;
+  --nx-font-size-sm: 0.75rem;
+  --nx-font-size-md: 0.875rem;
+  --nx-font-size-lg: 1rem;
+
+  /* Borders and elevation */
+  --nx-color-border-subtle: rgba(117, 143, 209, 0.18);
+  --nx-color-border-active: rgba(70, 93, 255, 0.64);
+  --nx-shadow-surface: 0 18px 48px rgba(0, 0, 0, 0.24);
+  --nx-shadow-active: inset 0 0 28px rgba(69, 91, 255, 0.08);
+
+  /* Spacing scale */
+  --nx-space-1: 4px;
+  --nx-space-2: 8px;
+  --nx-space-3: 12px;
+  --nx-space-4: 16px;
+  --nx-space-5: 20px;
+  --nx-space-6: 24px;
+  --nx-space-7: 28px;
+  --nx-space-8: 32px;
+
+  /* Radius scale */
+  --nx-radius-sm: 8px;
+  --nx-radius-md: 12px;
+  --nx-radius-lg: 16px;
+  --nx-radius-pill: 999px;
+
+  /* Motion */
+  --nx-motion-fast: 140ms;
+  --nx-motion-standard: 220ms;
+  --nx-motion-slow: 360ms;
+  --nx-ease-standard: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* Shared shell dimensions */
+  --nx-sidebar-width: 230px;
+  --nx-sidebar-width-compact: 78px;
+  --nx-topbar-height: 64px;
+  --nx-shell-gutter: 26px;
+
+  /* Documented responsive breakpoints. CSS variables cannot be used directly
+     in media-query conditions, so matching literal values are used there. */
+  --nx-breakpoint-wide: 1280px;
+  --nx-breakpoint-medium: 1100px;
+  --nx-breakpoint-compact: 980px;
+  --nx-breakpoint-narrow: 760px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --nx-motion-fast: 0ms;
+    --nx-motion-standard: 0ms;
+    --nx-motion-slow: 0ms;
+  }
+}

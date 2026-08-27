@@ -1,20 +1,19 @@
 import { motion } from 'framer-motion';
-import { Download, Film, Play, Search, Trash2, Tv, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { hasActiveNexoraPlusPackage } from '../services/userDataService.js';
+import { AlertTriangle, Download, Film, HardDrive, Play, RefreshCw, Trash2, Tv, X } from 'lucide-react';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { getCachedAssetUrl, isAssetUrlFailed, markAssetUrlFailed, proxifyAssetUrl } from '../services/proxyClient.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
+import { hasActiveNexoraPlusPackage } from '../services/userDataService.js';
 
-const TABS = [
-  { id: 'all', label: 'All' },
-  { id: 'movies', label: 'Movies' },
-  { id: 'series', label: 'Series' },
-  { id: 'episodes', label: 'Episodes' },
-];
+const INITIAL_VISIBLE_COUNT = 80;
+const VISIBLE_BATCH_SIZE = 50;
+const COMPLETE_STATUSES = new Set(['downloaded', 'completed']);
+const ACTIVE_STATUSES = new Set(['downloading', 'resuming']);
 
 function formatBytes(value) {
   const bytes = Number(value || 0);
-  if (!bytes) return 'Unknown size';
-  const units = ['B', 'KB', 'MB', 'GB'];
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let size = bytes;
   let unitIndex = 0;
   while (size >= 1024 && unitIndex < units.length - 1) {
@@ -24,43 +23,76 @@ function formatBytes(value) {
   return `${size.toFixed(size >= 10 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
 }
 
-function formatDate(value) {
-  if (!value) return 'Unknown date';
-  try {
-    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value));
-  } catch {
-    return 'Unknown date';
-  }
-}
-
-// Downloaded files are served through the app's local proxy server rather than
-// raw file:// URLs, because Chromium blocks <video> from loading file:// URLs
-// from a non-file:// page (the renderer runs on http://localhost in dev and a
-// different file:// root in production).
-async function localPlaybackUrl(filePath = '') {
-  const value = String(filePath || '').trim();
-  if (!value) return '';
-  if (!window.nexora?.getLocalPlaybackUrl) return '';
-  return (await window.nexora.getLocalPlaybackUrl(value)) || '';
+function formatDuration(download) {
+  const seconds = Number(download?.durationSeconds || download?.duration || download?.metadata?.durationSeconds || 0);
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  if (!hours) return `${minutes}m`;
+  return `${hours}h${remainder ? ` ${remainder}m` : ''}`;
 }
 
 function getDownloadTitle(download) {
-  if (download.type === 'episode') {
+  if (download?.type === 'episode') {
     return download.title || `${download.seriesTitle || 'Series'} S${String(download.seasonNumber || 1).padStart(2, '0')}E${String(download.episodeNumber || 1).padStart(2, '0')}`;
   }
-  return download.cleanTitle || download.title || 'Downloaded movie';
+  return download?.cleanTitle || download?.title || 'Downloaded movie';
+}
+
+function getDownloadMetadata(download) {
+  const values = [];
+  if (download?.type === 'episode') {
+    const season = Number(download.seasonNumber || 0);
+    const episode = Number(download.episodeNumber || 0);
+    if (season || episode) values.push(`S${season || 1} E${episode || 1}`);
+  } else {
+    values.push('Movie');
+  }
+  if (download?.language) values.push(download.language);
+  else if (download?.version) values.push(download.version);
+  const duration = formatDuration(download);
+  const fileSize = formatBytes(download?.fileSize);
+  if (duration) values.push(duration);
+  if (fileSize) values.push(fileSize);
+  return values.join(' · ');
+}
+
+function getProgress(download) {
+  const status = String(download?.status || 'downloaded').toLowerCase();
+  const fallback = COMPLETE_STATUSES.has(status) ? 100 : 0;
+  return Math.max(0, Math.min(100, Number(download?.percent ?? download?.progress ?? fallback) || 0));
+}
+
+function getStatus(download, fileState) {
+  const status = String(download?.status || 'downloaded').toLowerCase();
+  if (COMPLETE_STATUSES.has(status) && fileState?.managed && !fileState.exists) {
+    return { id: 'missing', label: 'Missing file', tone: 'warning' };
+  }
+  if (status === 'failed') return { id: 'failed', label: 'Failed', tone: 'danger' };
+  if (status === 'resuming') return { id: 'resuming', label: 'Resuming', tone: 'active' };
+  if (status === 'downloading') return { id: 'downloading', label: 'Downloading', tone: 'active' };
+  if (COMPLETE_STATUSES.has(status)) return { id: 'completed', label: 'Completed', tone: 'complete' };
+  return { id: status || 'unavailable', label: 'Unavailable', tone: 'warning' };
+}
+
+async function localPlaybackUrl(filePath = '') {
+  const value = String(filePath || '').trim();
+  if (!value || !window.nexora?.getLocalPlaybackUrl) return '';
+  return (await window.nexora.getLocalPlaybackUrl(value)) || '';
 }
 
 async function downloadToMedia(download) {
   const isEpisode = download.type === 'episode';
   return {
     id: download.id,
+    stableItemId: download.mediaId || download.id,
     type: isEpisode ? 'series' : 'movie',
     title: getDownloadTitle(download),
     seriesTitle: download.seriesTitle || '',
     seasonNumber: download.seasonNumber || null,
     episodeNumber: download.episodeNumber || null,
-    episodeTitle: download.title || '',
+    episodeTitle: isEpisode ? download.title || '' : '',
     subtitle: 'Downloaded',
     category: 'Offline',
     streamUrl: await localPlaybackUrl(download.localFilePath),
@@ -78,139 +110,172 @@ async function downloadToMedia(download) {
   };
 }
 
-function DownloadPoster({ download }) {
+const DownloadArtwork = memo(function DownloadArtwork({ download }) {
+  const artworkUrl = String(download?.poster || '').trim();
+  const [src, setSrc] = useState(() => (isAssetUrlFailed(artworkUrl) ? '' : getCachedAssetUrl(artworkUrl)));
+  const FallbackIcon = download?.type === 'episode' ? Tv : Film;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!artworkUrl || isAssetUrlFailed(artworkUrl)) {
+      setSrc('');
+      return () => { cancelled = true; };
+    }
+    setSrc(getCachedAssetUrl(artworkUrl));
+    proxifyAssetUrl(artworkUrl)
+      .then((nextUrl) => { if (!cancelled) setSrc(nextUrl || artworkUrl); })
+      .catch(() => { if (!cancelled) setSrc(artworkUrl); });
+    return () => { cancelled = true; };
+  }, [artworkUrl]);
+
+  if (!src) return <span className="downloads-artwork-fallback"><FallbackIcon size={24} /></span>;
   return (
-    <div className="download-poster">
-      {download.poster ? <img src={download.poster} alt="" loading="lazy" decoding="async" /> : (
-        <span>{download.type === 'episode' ? <Tv size={28} /> : <Film size={28} />}</span>
-      )}
-    </div>
+    <img
+      src={src}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      onError={() => {
+        markAssetUrlFailed(artworkUrl);
+        setSrc('');
+      }}
+    />
   );
-}
+});
 
-function DownloadCard({ download, onPlay, onDelete, onRetry, onCancel }) {
-  const languageLabel = download.language || download.version || 'Original';
-  const versionLabel = download.version && download.version !== download.language ? download.version : '';
-  const status = String(download.status || 'downloaded').toLowerCase();
-  const progress = Math.max(0, Math.min(100, Number(download.percent || download.progress || (status === 'downloaded' ? 100 : 0)) || 0));
-  const isDownloading = status === 'downloading' || status === 'pending' || status === 'resuming';
-  const statusLabel = status === 'failed'
-    ? 'Needs attention'
-    : isDownloading
-      ? `${status === 'resuming' ? 'Resuming' : 'Downloading'}${progress ? ` ${Math.round(progress)}%` : ''}`
-      : 'Ready offline';
+const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, onPlay, onRetry, onCancel, onRemove }) {
+  const title = getDownloadTitle(download);
+  const status = getStatus(download, fileState);
+  const progress = getProgress(download);
+  const isActive = ACTIVE_STATUSES.has(status.id);
+  const canPlay = status.id === 'completed';
+  const canRetry = status.id === 'failed' && Boolean(download.sourceUrl);
 
   return (
-    <article className={`download-card ${isDownloading ? 'is-downloading' : ''} ${status === 'failed' ? 'is-failed' : ''}`}>
-      <DownloadPoster download={download} />
-      <div className="download-card-copy">
-        <span className="eyebrow">{download.type === 'episode' ? 'Episode' : 'Movie'}</span>
-        <h3>{getDownloadTitle(download)}</h3>
-        {download.type === 'episode' ? (
-          <p>{download.seriesTitle || 'Series'} · Season {download.seasonNumber || 1} Episode {download.episodeNumber || 1} · {languageLabel}{versionLabel ? ` · ${versionLabel}` : ''}</p>
-        ) : (
-          <p>{languageLabel}{versionLabel ? ` · ${versionLabel}` : ''}</p>
-        )}
-        <div className="download-meta-row">
-          <span>{formatBytes(download.fileSize)}</span>
-          <span>{formatDate(download.downloadedAt)}</span>
-          <span>{statusLabel}</span>
+    <article className={`downloads-row is-${status.tone}`}>
+      <span className="downloads-artwork"><DownloadArtwork download={download} /></span>
+
+      <div className="downloads-row-copy">
+        <strong>{title}</strong>
+        <span>{getDownloadMetadata(download) || (download.type === 'episode' ? 'Episode' : 'Offline download')}</span>
+        <div className="downloads-progress" role="progressbar" aria-label={`${title}: ${status.label}, ${Math.round(progress)}%`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(progress)}>
+          <i style={{ width: `${progress}%` }} />
         </div>
-        {isDownloading ? (
-          <div className="download-progress-meter" aria-label={statusLabel}>
-            <span style={{ width: `${progress}%` }} />
-          </div>
-        ) : null}
       </div>
-      <div className="download-card-actions">
-        {isDownloading ? (
-          <button type="button" className="download-cancel-button" onClick={() => onCancel(download)}>
-            <X size={16} />
-            Cancel
+
+      <span className={`downloads-status is-${status.tone}`}>
+        {status.id === 'failed' || status.id === 'missing' ? <AlertTriangle size={13} /> : null}
+        <span>{status.label}</span>
+      </span>
+
+      <strong className="downloads-percent">{Math.round(progress)}%</strong>
+
+      <div className="downloads-actions">
+        {editMode ? (
+          <button type="button" className="downloads-remove" onClick={() => onRemove(download)} aria-label={`Remove ${title} from Downloads`}>
+            <Trash2 size={15} />
+          </button>
+        ) : isActive ? (
+          <button type="button" className="downloads-cancel" onClick={() => onCancel(download)} aria-label={`Cancel download of ${title}`}>
+            <X size={15} />
+          </button>
+        ) : canRetry ? (
+          <button type="button" className="downloads-retry" onClick={() => onRetry(download)} aria-label={`Retry download of ${title}`}>
+            <RefreshCw size={15} />
           </button>
         ) : (
-          <>
-            <button type="button" className="download-play-button" onClick={() => (status === 'failed' ? onRetry(download) : onPlay(download))} disabled={status === 'failed' && !download.sourceUrl}>
-              <Play size={16} fill="currentColor" />
-              {status === 'failed' ? 'Retry' : 'Play Offline'}
-            </button>
-            <button type="button" className="download-delete-button" onClick={() => onDelete(download)}>
-              <Trash2 size={16} />
-              Delete
-            </button>
-          </>
+          <button type="button" className="downloads-play" onClick={() => onPlay(download)} disabled={!canPlay} aria-label={canPlay ? `Play ${title} offline` : `${title} is unavailable offline`}>
+            <Play size={15} fill="currentColor" />
+          </button>
         )}
       </div>
     </article>
   );
-}
+});
 
 export default function DownloadsSection({ downloads = [], settings = {}, onPlayOffline, onDeleteDownload, onRequestUpgrade }) {
-  const [activeTab, setActiveTab] = useState('all');
-  const [query, setQuery] = useState('');
   const [storageInfo, setStorageInfo] = useState(null);
+  const [purgeNotice, setPurgeNotice] = useState(null);
+  const [fileStates, setFileStates] = useState(new Map());
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
+  const [editMode, setEditMode] = useState(false);
+  const [actionError, setActionError] = useState('');
   const plusActive = hasActiveNexoraPlusPackage(settings) || isDevPremiumBypassEnabled();
-
-  useEffect(() => {
-    let cancelled = false;
-    window.nexora?.getDownloadStorageInfo?.()
-      .then((info) => {
-        if (!cancelled) setStorageInfo(info || null);
-      })
-      .catch(() => {
-        if (!cancelled) setStorageInfo(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [downloads.length]);
 
   const sortedDownloads = useMemo(() => (
     [...downloads].sort((left, right) => String(right.downloadedAt || '').localeCompare(String(left.downloadedAt || '')))
   ), [downloads]);
+  const visibleDownloads = useMemo(() => sortedDownloads.slice(0, visibleCount), [sortedDownloads, visibleCount]);
+  const fileInspectionPayload = useMemo(() => JSON.stringify(downloads
+    .filter((download) => COMPLETE_STATUSES.has(String(download.status || 'downloaded').toLowerCase()) && download.localFilePath)
+    .map((download) => ({ id: download.id, localFilePath: download.localFilePath }))), [downloads]);
+  const stateCounts = useMemo(() => downloads.reduce((counts, download) => {
+    const status = getStatus(download, fileStates.get(download.id));
+    counts[status.id] = (counts[status.id] || 0) + 1;
+    return counts;
+  }, {}), [downloads, fileStates]);
 
-  const filteredDownloads = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
-    return sortedDownloads.filter((download) => {
-      const tabMatch = (
-        activeTab === 'all' ||
-        (activeTab === 'movies' && download.type === 'movie') ||
-        (activeTab === 'episodes' && download.type === 'episode') ||
-        (activeTab === 'series' && download.type === 'episode')
-      );
-      if (!tabMatch) return false;
-      if (!normalizedQuery) return true;
-      return [
-        download.title,
-        download.seriesTitle,
-        download.cleanTitle,
-        download.language,
-        download.version,
-      ].filter(Boolean).join(' ').toLowerCase().includes(normalizedQuery);
-    });
-  }, [activeTab, query, sortedDownloads]);
+  useEffect(() => {
+    let cancelled = false;
+    window.nexora?.getDownloadStorageInfo?.()
+      .then((info) => { if (!cancelled) setStorageInfo(info || null); })
+      .catch(() => { if (!cancelled) setStorageInfo(null); });
+    return () => { cancelled = true; };
+  }, [downloads.length]);
 
-  const movieDownloads = filteredDownloads.filter((download) => download.type === 'movie');
-  const episodeDownloads = filteredDownloads.filter((download) => download.type === 'episode');
-  const groupedSeries = useMemo(() => {
-    const groups = new Map();
-    for (const download of episodeDownloads) {
-      const key = download.seriesTitle || download.cleanTitle || 'Series';
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(download);
+  useEffect(() => {
+    let cancelled = false;
+    const completed = JSON.parse(fileInspectionPayload);
+    if (!completed.length || !window.nexora?.inspectDownloadFiles) {
+      setFileStates(new Map());
+      return () => { cancelled = true; };
     }
-    return Array.from(groups.entries()).map(([seriesTitle, items]) => ({
-      seriesTitle,
-      items: items.sort((left, right) => (
-        Number(left.seasonNumber || 1) - Number(right.seasonNumber || 1) ||
-        Number(left.episodeNumber || 1) - Number(right.episodeNumber || 1)
-      )),
-    }));
-  }, [episodeDownloads]);
+    window.nexora.inspectDownloadFiles(completed.map((download) => download.localFilePath))
+      .then((states) => {
+        if (cancelled) return;
+        setFileStates(new Map(completed.map((download, index) => [download.id, states?.[index] || null])));
+      })
+      .catch(() => { if (!cancelled) setFileStates(new Map()); });
+    return () => { cancelled = true; };
+  }, [fileInspectionPayload]);
 
-  async function deleteDownload(download) {
-    if (window.nexora?.deleteDownloadFile) {
-      await window.nexora.deleteDownloadFile(download.localFilePath);
+  useEffect(() => {
+    let cancelled = false;
+    window.nexora?.getDownloadsPurgeNotice?.()
+      .then((notice) => { if (!cancelled && notice?.purgedCount) setPurgeNotice(notice); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  async function playDownload(download) {
+    setActionError('');
+    const media = await downloadToMedia(download);
+    if (!media.streamUrl) {
+      setFileStates((current) => new Map(current).set(download.id, { managed: true, exists: false }));
+      setActionError(`“${getDownloadTitle(download)}” is no longer available on this device.`);
+      return;
+    }
+    onPlayOffline(media);
+  }
+
+  async function removeDownload(download) {
+    setActionError('');
+    const confirmation = await window.nexora?.confirmDialog?.({
+      title: 'Remove Download',
+      message: `Remove “${getDownloadTitle(download)}” from this device?`,
+      detail: 'The encrypted offline file will be moved to Trash and removed from Nexora Downloads.',
+      confirmLabel: 'Remove Download',
+      cancelLabel: 'Cancel',
+      type: 'warning',
+    });
+    if (!confirmation?.confirmed) return;
+
+    if (download.localFilePath && window.nexora?.deleteDownloadFile) {
+      const result = await window.nexora.deleteDownloadFile(download.localFilePath);
+      if (!result?.ok) {
+        setActionError(result?.error || 'Nexora could not remove that download.');
+        return;
+      }
     }
     onDeleteDownload(download.id);
   }
@@ -234,118 +299,79 @@ export default function DownloadsSection({ downloads = [], settings = {}, onPlay
       version: download.version || '',
       seasonNumber: download.seasonNumber || null,
       episodeNumber: download.episodeNumber || null,
+      durationSeconds: download.durationSeconds || 0,
       poster: download.poster || '',
       headers: download.headers || {},
     });
   }
 
   return (
-    <motion.section
-      className="downloads-section"
-      initial={{ opacity: 0, y: 18 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.25, ease: 'easeOut' }}
-    >
-      <header className="library-header downloads-header">
+    <motion.section className="downloads-page" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22, ease: 'easeOut' }}>
+      <header className="downloads-page-header">
         <div>
-          <span className="eyebrow"><Download size={15} /> Downloads</span>
+          <span className="downloads-kicker"><Download size={14} /> Offline library</span>
           <h1>Downloads</h1>
           <p>
-            {downloads.length} offline item{downloads.length === 1 ? '' : 's'}
+            {downloads.length} item{downloads.length === 1 ? '' : 's'}
+            {stateCounts.downloading || stateCounts.resuming ? ` · ${(stateCounts.downloading || 0) + (stateCounts.resuming || 0)} active` : ''}
             {storageInfo?.freeBytes ? ` · ${formatBytes(storageInfo.freeBytes)} available` : ''}
           </p>
         </div>
+        {plusActive && downloads.length ? (
+          <button type="button" className={editMode ? 'downloads-edit active' : 'downloads-edit'} onClick={() => setEditMode((current) => !current)} aria-pressed={editMode}>
+            {editMode ? 'Done' : 'Edit'}
+          </button>
+        ) : null}
       </header>
 
       {!plusActive ? (
-        <section className="downloads-plus-gate">
-          <Download size={34} />
+        <section className="downloads-premium-gate">
+          <span><Download size={28} /></span>
           <h2>Downloads unavailable</h2>
-          <p>Offline downloads are a Nexora Premium feature.</p>
-          {onRequestUpgrade ? (
-            <button type="button" className="primary-button" onClick={onRequestUpgrade}>
-              Upgrade to Premium
-            </button>
-          ) : null}
+          <p>Offline downloads are available with Nexora Premium.</p>
+          {onRequestUpgrade ? <button type="button" onClick={onRequestUpgrade}>Upgrade to Premium</button> : null}
         </section>
       ) : (
         <>
-          <div className="downloads-toolbar">
-            <div className="downloads-tabs" role="tablist" aria-label="Download filters">
-              {TABS.map((tab) => (
-                <button
-                  type="button"
-                  key={tab.id}
-                  className={activeTab === tab.id ? 'active' : ''}
-                  onClick={() => setActiveTab(tab.id)}
-                >
-                  {tab.label}
+          {purgeNotice ? (
+            <section className="downloads-security-notice">
+              <AlertTriangle size={16} />
+              <span>{purgeNotice.purgedCount} protected download{purgeNotice.purgedCount === 1 ? '' : 's'} could not be recovered after a security update and must be downloaded again.</span>
+              <button type="button" onClick={() => setPurgeNotice(null)}>Dismiss</button>
+            </section>
+          ) : null}
+
+          {actionError ? <div className="downloads-action-error" role="alert"><AlertTriangle size={15} /> {actionError}</div> : null}
+
+          {downloads.length ? (
+            <>
+              <div className="downloads-list" aria-live="polite">
+                {visibleDownloads.map((download) => (
+                  <DownloadRow
+                    key={download.id}
+                    download={download}
+                    fileState={fileStates.get(download.id)}
+                    editMode={editMode}
+                    onPlay={playDownload}
+                    onRetry={retryDownload}
+                    onCancel={cancelDownload}
+                    onRemove={removeDownload}
+                  />
+                ))}
+              </div>
+              {visibleCount < sortedDownloads.length ? (
+                <button type="button" className="downloads-load-more" onClick={() => setVisibleCount((count) => count + VISIBLE_BATCH_SIZE)}>
+                  Show more <span>{sortedDownloads.length - visibleDownloads.length} remaining</span>
                 </button>
-              ))}
+              ) : null}
+            </>
+          ) : (
+            <div className="downloads-empty">
+              <span><HardDrive size={28} /></span>
+              <h2>No downloads yet</h2>
+              <p>Download a movie or episode to watch it securely when you are offline.</p>
             </div>
-            <label className="library-search downloads-search">
-              <Search size={18} />
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search downloads" type="search" />
-            </label>
-          </div>
-
-          {storageInfo ? (
-            <section className="downloads-storage-card">
-              <strong>Device storage</strong>
-              <span>{formatBytes(storageInfo.freeBytes)} available for downloads</span>
-              <small>{storageInfo.downloadsDir ? `Saved in ${storageInfo.downloadsDir}` : 'Saved in Nexora app storage'}</small>
-            </section>
-          ) : null}
-
-          {!filteredDownloads.length ? (
-            <div className="empty-state-card">
-              <Download size={34} />
-              <h2>{downloads.length ? 'Nothing here' : 'No downloads yet'}</h2>
-              <p>
-                {downloads.length
-                  ? 'No downloads match this filter or search.'
-                  : 'Download a movie or episode to watch it offline, even without an internet connection.'}
-              </p>
-            </div>
-          ) : null}
-
-          {(activeTab === 'all' || activeTab === 'movies') && movieDownloads.length ? (
-            <section className="downloads-group">
-              <h2>Downloaded Movies</h2>
-              <div className="download-card-grid">
-                {movieDownloads.map((download) => (
-                  <DownloadCard key={download.id} download={download} onPlay={async (item) => onPlayOffline(await downloadToMedia(item))} onDelete={deleteDownload} onRetry={retryDownload} onCancel={cancelDownload} />
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          {(activeTab === 'all' || activeTab === 'series') && groupedSeries.length ? (
-            <section className="downloads-group">
-              <h2>Downloaded Series</h2>
-              <div className="download-series-list">
-                {groupedSeries.map((group) => (
-                  <section className="download-series-group" key={group.seriesTitle}>
-                    <h3>{group.seriesTitle}</h3>
-                    {group.items.map((download) => (
-                      <DownloadCard key={download.id} download={download} onPlay={async (item) => onPlayOffline(await downloadToMedia(item))} onDelete={deleteDownload} onRetry={retryDownload} onCancel={cancelDownload} />
-                    ))}
-                  </section>
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          {activeTab === 'episodes' && episodeDownloads.length ? (
-            <section className="downloads-group">
-              <h2>Downloaded Episodes</h2>
-              <div className="download-card-grid episode-download-grid">
-                {episodeDownloads.map((download) => (
-                  <DownloadCard key={download.id} download={download} onPlay={async (item) => onPlayOffline(await downloadToMedia(item))} onDelete={deleteDownload} onRetry={retryDownload} onCancel={cancelDownload} />
-                ))}
-              </div>
-            </section>
-          ) : null}
+          )}
         </>
       )}
     </motion.section>

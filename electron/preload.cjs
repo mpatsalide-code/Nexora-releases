@@ -91,8 +91,16 @@ const nexoraApi = Object.freeze({
   // AirPlay vs Chromecast casting) without waiting on an IPC round trip.
   platform: process.platform,
   getAppInfo: () => ipcRenderer.invoke('nexora:app-info'),
+  relaunchApp: () => ipcRenderer.invoke('nexora:relaunch-app'),
   cacheGet: () => ipcRenderer.invoke('nexora:cache:get'),
   cacheSet: (payload) => ipcRenderer.invoke('nexora:cache:set', sanitizePayload(payload)),
+  // The structured-clone boundary removes prototypes. Catalog fields are
+  // allow-listed and compacted again in main; avoiding JSON cloning here is
+  // material for production catalogs with hundreds of thousands of records.
+  cacheSetPlaylists: (playlists) => ipcRenderer.invoke(
+    'nexora:cache:set-playlists',
+    Array.isArray(playlists) ? playlists : [],
+  ),
   cacheSetSettings: (settings) => ipcRenderer.invoke('nexora:cache:set-settings', sanitizePayload(settings)),
   cacheSetFavorites: (favorites) => ipcRenderer.invoke(
     'nexora:cache:set-favorites',
@@ -103,10 +111,97 @@ const nexoraApi = Object.freeze({
     Array.isArray(history) ? JSON.parse(JSON.stringify(history)) : [],
   ),
   getAdvancedPlaybackSupport: () => ipcRenderer.invoke('nexora:playback:advanced:support'),
+  startMpvPlayback: (payload = {}) => {
+    const safePayload = sanitizePayload(payload);
+    const rawCandidates = Array.isArray(payload?.candidates) ? payload.candidates : [];
+    return ipcRenderer.invoke('nexora:playback:mpv:start', {
+      ...safePayload,
+      url: safeHttpUrl(payload?.url),
+      title: safeString(payload?.title, 200),
+      mediaType: safeString(payload?.mediaType, 32),
+      headers: sanitizeHeaders(payload?.headers),
+      userAgent: safeString(payload?.userAgent, 512),
+      candidates: rawCandidates.slice(0, 10).map((candidate) => ({
+        url: safeHttpUrl(candidate?.url),
+        headers: sanitizeHeaders(candidate?.headers),
+        userAgent: safeString(candidate?.userAgent, 512),
+      })).filter((candidate) => candidate.url),
+    });
+  },
+  stopMpvPlayback: () => ipcRenderer.invoke('nexora:playback:mpv:stop'),
+  mpvCommand: (command) => {
+    if (!Array.isArray(command)) return Promise.resolve({ ok: false, error: 'Invalid mpv command.' });
+    // mpv commands are short, fixed-shape arrays (e.g. ['cycle','pause'])
+    // consumed by mpv's own JSON IPC parser, not a shell — the JSON
+    // round-trip here is just to strip anything non-serializable, mirroring
+    // how contextBridge would structured-clone it anyway.
+    return ipcRenderer.invoke('nexora:playback:mpv:command', JSON.parse(JSON.stringify(command)));
+  },
+  startTranscodedPlayback: (payload = {}) => ipcRenderer.invoke('nexora:playback:transcode:start', {
+    url: safeHttpUrl(payload?.url),
+    headers: sanitizeHeaders(payload?.headers),
+    mediaType: safeString(payload?.mediaType, 32),
+    startTime: safeNumber(payload?.startTime, 0, 0, 86400),
+    audioTrack: safeNumber(payload?.audioTrack, 0, 0, 64),
+  }),
+  stopTranscodedPlayback: () => ipcRenderer.invoke('nexora:playback:transcode:stop'),
+  benchmarkLastTranscode: (profileNames = []) => ipcRenderer.invoke(
+    'nexora:playback:transcode:benchmark-last',
+    Array.isArray(profileNames) ? profileNames.slice(0, 8).map((name) => safeString(name, 48)) : [],
+  ),
+  startLastTranscodeProfile: (profileName = '') => ipcRenderer.invoke(
+    'nexora:playback:transcode:start-last-profile',
+    safeString(profileName, 48),
+  ),
+  getLibmpvPrototypeSupport: () => ipcRenderer.invoke('nexora:playback:libmpv-prototype:support'),
+  probeLibmpvPrototype: () => ipcRenderer.invoke('nexora:playback:libmpv-prototype:probe'),
+  attachLibmpvPrototype: (frame = {}) => ipcRenderer.invoke('nexora:playback:libmpv-prototype:attach', {
+    x: safeNumber(frame.x, 0, 0, 12000),
+    y: safeNumber(frame.y, 0, 0, 12000),
+    width: safeNumber(frame.width, 1, 1, 12000),
+    height: safeNumber(frame.height, 1, 1, 12000),
+  }),
+  loadLibmpvPrototype: (payload = {}) => ipcRenderer.invoke('nexora:playback:libmpv-prototype:load', {
+    url: safeHttpUrl(payload.url),
+    startTime: safeNumber(payload.startTime, 0, 0, 86400),
+    headers: sanitizeHeaders(payload.headers),
+  }),
+  setLibmpvPrototypeFrame: (frame = {}) => ipcRenderer.invoke('nexora:playback:libmpv-prototype:frame', {
+    x: safeNumber(frame.x, 0, 0, 12000),
+    y: safeNumber(frame.y, 0, 0, 12000),
+    width: safeNumber(frame.width, 1, 1, 12000),
+    height: safeNumber(frame.height, 1, 1, 12000),
+  }),
+  setLibmpvPrototypeVisible: (visible) => ipcRenderer.invoke('nexora:playback:libmpv-prototype:visible', Boolean(visible)),
+  libmpvPrototypeCommand: (action, value = 0) => ipcRenderer.invoke(
+    'nexora:playback:libmpv-prototype:command',
+    safeString(action, 32),
+    safeNumber(value, 0, 0, 86400),
+  ),
+  getLibmpvPrototypeState: () => ipcRenderer.invoke('nexora:playback:libmpv-prototype:state'),
+  destroyLibmpvPrototype: () => ipcRenderer.invoke('nexora:playback:libmpv-prototype:destroy'),
+  configureLibmpvOverlayPrototype: (payload = {}) => ipcRenderer.invoke('nexora:playback:libmpv-overlay:configure', payload),
+  onLibmpvOverlayEpisode: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, id) => callback(id);
+    ipcRenderer.on('nexora:playback:libmpv-overlay:episode', listener);
+    return () => ipcRenderer.removeListener('nexora:playback:libmpv-overlay:episode', listener);
+  },
+  onLibmpvOverlayClosed: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = () => callback();
+    ipcRenderer.on('nexora:playback:libmpv-overlay:closed', listener);
+    return () => ipcRenderer.removeListener('nexora:playback:libmpv-overlay:closed', listener);
+  },
   setDevPremiumBypass: (enabled) => ipcRenderer.invoke('nexora:dev-premium-bypass:set', Boolean(enabled)),
   downloadMedia: (payload) => ipcRenderer.invoke('nexora:download-media', sanitizeDownloadPayload(payload)),
   cancelDownload: (mediaId) => ipcRenderer.invoke('nexora:download-cancel', safeString(mediaId, 256)),
   getDownloadStorageInfo: () => ipcRenderer.invoke('nexora:downloads:storage'),
+  inspectDownloadFiles: (filePaths = []) => ipcRenderer.invoke(
+    'nexora:downloads:inspect',
+    (Array.isArray(filePaths) ? filePaths : []).slice(0, 500).map((filePath) => safeString(filePath, 4096)),
+  ),
+  getDownloadsPurgeNotice: () => ipcRenderer.invoke('nexora:downloads:purge-notice'),
   getLogPath: () => ipcRenderer.invoke('nexora:get-log-path'),
   logRendererError: (detail) => ipcRenderer.invoke('nexora:log-renderer-error', safeString(detail, 8000)),
   confirmDialog: (payload) => ipcRenderer.invoke('nexora:dialog:confirm', sanitizePayload(payload)),
@@ -116,16 +211,33 @@ const nexoraApi = Object.freeze({
   proxyUrl: (url, options) => ipcRenderer.invoke('nexora:proxy-url', safeHttpUrl(url), sanitizeProxyOptions(options)),
   getLocalPlaybackUrl: (filePath) => ipcRenderer.invoke('nexora:local-playback-url', safeString(filePath, 4096)),
   castGetDevices: () => ipcRenderer.invoke('nexora:cast:get-devices'),
+  castGetStatus: () => ipcRenderer.invoke('nexora:cast:get-status'),
   castScan: () => ipcRenderer.invoke('nexora:cast:scan'),
   castPlay: (payload) => ipcRenderer.invoke('nexora:cast:play', sanitizePayload(payload)),
   castStop: () => ipcRenderer.invoke('nexora:cast:stop'),
   castPause: () => ipcRenderer.invoke('nexora:cast:pause'),
   castResume: () => ipcRenderer.invoke('nexora:cast:resume'),
+  castSeek: (seconds) => ipcRenderer.invoke('nexora:cast:seek', safeNumber(seconds, 0, 0, 86400)),
+  castSkip: (seconds) => ipcRenderer.invoke('nexora:cast:skip', safeNumber(seconds, 0, -3600, 3600)),
+  castSetVolume: (volume) => ipcRenderer.invoke('nexora:cast:volume', safeNumber(volume, 1, 0, 1)),
+  castSetMuted: (muted) => ipcRenderer.invoke('nexora:cast:muted', Boolean(muted)),
   airplayGetDevices: () => ipcRenderer.invoke('nexora:airplay:get-devices'),
+  airplayGetStatus: () => ipcRenderer.invoke('nexora:airplay:get-status'),
   airplayScan: () => ipcRenderer.invoke('nexora:airplay:scan'),
   airplayPlay: (payload) => ipcRenderer.invoke('nexora:airplay:play', sanitizePayload(payload)),
+  airplayNativeOpen: (payload) => ipcRenderer.invoke('nexora:airplay:native:open', sanitizePayload(payload)),
+  airplayStop: () => ipcRenderer.invoke('nexora:airplay:stop'),
+  airplayPause: () => ipcRenderer.invoke('nexora:airplay:pause'),
+  airplayResume: () => ipcRenderer.invoke('nexora:airplay:resume'),
+  airplaySeek: (seconds) => ipcRenderer.invoke('nexora:airplay:seek', safeNumber(seconds, 0, 0, 86400)),
+  airplaySkip: (seconds) => ipcRenderer.invoke('nexora:airplay:skip', safeNumber(seconds, 0, -3600, 3600)),
+  airplaySetVolume: (volume) => ipcRenderer.invoke('nexora:airplay:volume', safeNumber(volume, 1, 0, 1)),
+  airplaySetMuted: (muted) => ipcRenderer.invoke('nexora:airplay:muted', Boolean(muted)),
   createStripeCheckoutSession: (planId, accessToken) => ipcRenderer.invoke('nexora:stripe:create-checkout-session', {
     planId: safeString(planId, 32),
+    accessToken: safeString(accessToken, 4096),
+  }),
+  openStripeCustomerPortal: (accessToken) => ipcRenderer.invoke('nexora:stripe:open-customer-portal', {
     accessToken: safeString(accessToken, 4096),
   }),
   onCastDevices: (callback) => {
@@ -149,8 +261,16 @@ const nexoraApi = Object.freeze({
     ipcRenderer.on('nexora:airplay:devices', listener);
     return () => ipcRenderer.removeListener('nexora:airplay:devices', listener);
   },
+  onAirplayStatus: (callback) => {
+    const safeCallback = safeListener(callback);
+    if (!safeCallback) return () => {};
+    const listener = (_event, payload) => safeCallback(payload);
+    ipcRenderer.on('nexora:airplay:status', listener);
+    return () => ipcRenderer.removeListener('nexora:airplay:status', listener);
+  },
   getUpdateState: () => ipcRenderer.invoke('nexora:updates:state'),
   checkForUpdates: () => ipcRenderer.invoke('nexora:updates:check'),
+  openUpdateDownload: () => ipcRenderer.invoke('nexora:updates:open-download'),
   downloadUpdate: () => ipcRenderer.invoke('nexora:updates:download'),
   installUpdate: () => ipcRenderer.invoke('nexora:updates:install'),
   onUpdateStatus: (callback) => {

@@ -1,23 +1,14 @@
 import { isSupabaseConfigured, supabase } from '../auth/supabaseClient.js';
-
-const ACTIVE_ISH_STATUSES = ['active', 'trialing', 'past_due'];
+import { normalizePremiumPlanId } from './premiumPlanLabels.js';
+import { isSubscriptionRowActive } from './subscriptionStatus.js';
 
 // Mirrors Lovable's isPremium spec exactly: active/trialing/past_due count as
 // premium as long as the current period hasn't lapsed, and a canceled
 // subscription still counts until its paid-through date passes.
-function isRowActive(row) {
-  if (!row) return false;
-  const periodEndOk = !row.current_period_end || new Date(row.current_period_end) > new Date();
-  return (
-    (ACTIVE_ISH_STATUSES.includes(row.status) && periodEndOk) ||
-    (row.status === 'canceled' && row.current_period_end && new Date(row.current_period_end) > new Date())
-  );
-}
-
 async function fetchLatestSubscriptionRow(userId, environment) {
   const { data, error } = await supabase
     .from('subscriptions')
-    .select('status, price_id, product_id, environment, current_period_end, cancel_at_period_end, stripe_subscription_id')
+    .select('status, plan_id, price_id, product_id, environment, current_period_end, cancel_at_period_end, stripe_subscription_id')
     .eq('user_id', userId)
     .eq('environment', environment)
     .order('created_at', { ascending: false })
@@ -33,9 +24,9 @@ async function fetchLatestSubscriptionRow(userId, environment) {
 // subscriptions, or anything left over from pre-launch testing).
 async function fetchBestSubscriptionRow(userId) {
   const liveRow = await fetchLatestSubscriptionRow(userId, 'live');
-  if (isRowActive(liveRow)) return liveRow;
+  if (isSubscriptionRowActive(liveRow)) return liveRow;
   const sandboxRow = await fetchLatestSubscriptionRow(userId, 'sandbox');
-  if (isRowActive(sandboxRow)) return sandboxRow;
+  if (isSubscriptionRowActive(sandboxRow)) return sandboxRow;
   return liveRow || sandboxRow || null;
 }
 
@@ -66,7 +57,7 @@ export async function syncSubscriptionStatus(userId, updateSettings) {
     return;
   }
 
-  const isPremium = isRowActive(row);
+  const isPremium = isSubscriptionRowActive(row);
   updateSettings({
     plusActive: isPremium,
     nexoraPlusPackage: row ? {
@@ -76,7 +67,7 @@ export async function syncSubscriptionStatus(userId, updateSettings) {
       cancelAtPeriodEnd: row.cancel_at_period_end ?? null,
       stripeSubscriptionId: row.stripe_subscription_id || null,
     } : null,
-    nexoraPlusPlanId: row?.price_id ? row.price_id.replace(/^premium_/, '') : null,
+    nexoraPlusPlanId: normalizePremiumPlanId(row?.plan_id),
   });
 }
 

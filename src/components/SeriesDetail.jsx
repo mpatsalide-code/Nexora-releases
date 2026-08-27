@@ -1,43 +1,64 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronLeft, Download, Languages, Play, Users } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, Clock3, Download, Heart, Languages, Play, Users } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { proxifyAssetUrl } from '../services/proxyClient.js';
 import { enrichSeriesMetadata } from '../services/metadataEnrichmentService.js';
 import { fetchTmdbCast } from '../services/tmdbPosterService.js';
+import { isLikelyPersonName, mergeCastMembers } from '../services/castMetadataService.js';
 import {
   getMediaLanguageCode,
   getMediaLanguageLabel,
   getMediaVersionEpisodes,
   getMediaVersionSelectionKey,
   getProviderMediaVersions,
+  getSeriesDetailState,
+  getSeriesTextDirection,
   groupEpisodesBySeason,
 } from '../services/seriesService.js';
 import { fetchXtreamSeriesEpisodes, normalizeCastList } from '../services/xtreamService.js';
+import {
+  formatPlaybackTime,
+  getWatchProgress,
+  withSavedWatchProgress,
+} from '../services/watchProgressService.js';
 
 function getArtwork(item) {
   if (!item) return '';
   return item.customCoverUrl || item.coverUrl || item.posterUrl || item.logoUrl || item.imageUrl || item.thumbnailUrl || '';
 }
 
-function ProxiedArtwork({ src, className = '', fallback }) {
+function getBackdropArtwork(item) {
+  if (!item) return '';
+  const metadataBackdrop = Array.isArray(item.metadata?.backdrop) ? item.metadata.backdrop.find(Boolean) : item.metadata?.backdrop;
+  return item.backdropUrl || metadataBackdrop || item.metadata?.backdropUrl || item.metadata?.backdrop_path || '';
+}
+
+function ProxiedArtwork({ src, fallbackSrc = '', className = '', fallback }) {
   const [imageSrc, setImageSrc] = useState('');
+  const [sourceIndex, setSourceIndex] = useState(0);
+  const sources = [src, fallbackSrc].filter((value, index, values) => value && values.indexOf(value) === index);
+  const activeSource = sources[sourceIndex] || '';
 
   useEffect(() => {
     let cancelled = false;
     setImageSrc('');
 
-    proxifyAssetUrl(src)
+    proxifyAssetUrl(activeSource)
       .then((nextUrl) => {
         if (!cancelled) setImageSrc(nextUrl);
       })
       .catch(() => {
-        if (!cancelled) setImageSrc(src || '');
+        if (!cancelled) setImageSrc(activeSource);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [src]);
+  }, [activeSource]);
+
+  useEffect(() => {
+    setSourceIndex(0);
+  }, [src, fallbackSrc]);
 
   return imageSrc ? (
     <img
@@ -48,7 +69,13 @@ function ProxiedArtwork({ src, className = '', fallback }) {
       loading="lazy"
       decoding="async"
       onLoad={(event) => event.currentTarget.classList.add('is-loaded')}
-      onError={() => setImageSrc('')}
+      onError={() => {
+        if (sourceIndex + 1 < sources.length) {
+          setSourceIndex((current) => current + 1);
+        } else {
+          setImageSrc('');
+        }
+      }}
     />
   ) : fallback;
 }
@@ -90,7 +117,7 @@ function getSeriesDescription(series) {
     sourceMetadata.description ||
     sourceMetadata.overview ||
     series?.description ||
-    'Browse seasons and choose the version you want to watch.'
+    'No series description is available from this provider.'
   );
 }
 
@@ -130,7 +157,7 @@ function getSeriesMetadataParts(series, selectedVersion, versions, seasons, epis
     episodes.length ? `${episodes.length} episode${episodes.length === 1 ? '' : 's'}` : '',
     firstValue(series?.metadata?.genre, series?.sourceItem?.metadata?.genre, series?.category),
     getMediaLanguageLabel(selectedVersion),
-    `${versions.length || 1} version${versions.length === 1 ? '' : 's'}`,
+    versions.length > 1 ? `${versions.length} versions` : '',
   ].filter(Boolean);
 }
 
@@ -198,7 +225,7 @@ function normalizeCastMembers(...sources) {
 
   function addMember(name, image = '', character = '') {
     const normalizedName = String(name || '').replace(/\s+/g, ' ').trim();
-    if (!normalizedName || /^(?:n\/a|na|none|null|unknown)$/i.test(normalizedName)) return;
+    if (!normalizedName || /^(?:n\/a|na|none|null|unknown)$/i.test(normalizedName) || !isLikelyPersonName(normalizedName)) return;
     const key = normalizedName.toLowerCase();
     const current = byName.get(key);
     byName.set(key, {
@@ -222,18 +249,11 @@ function normalizeCastMembers(...sources) {
         'casts',
         'actors',
         'actor',
-        'director',
-        'directors',
         'stars',
         'people',
         'persons',
-        'movie_data',
-        'info',
-        'metadata',
-        'data',
         'tmdb',
         'credits',
-        'crew',
         'castDetails',
         'cast_members',
         'castMembers',
@@ -254,32 +274,22 @@ function getSeriesCast(series) {
       series?.metadata?.cast,
     series?.metadata?.actors ||
       series?.metadata?.actor,
-    series?.metadata?.director,
     series?.metadata?.castDetails,
-    series?.metadata?.movie_data,
-    series?.metadata?.data,
     series?.sourceItem?.cast,
     series?.sourceItem?.actors,
     series?.sourceItem?.actor,
-    series?.sourceItem?.director,
     series?.sourceItem?.metadata?.cast,
     series?.sourceItem?.metadata?.actors,
     series?.sourceItem?.metadata?.actor,
-    series?.sourceItem?.metadata?.director,
     series?.sourceItem?.metadata?.castDetails,
-    series?.sourceItem?.metadata?.movie_data,
     series?.versions?.map((version) => [
       version.cast,
       version.actors,
       version.actor,
-      version.director,
       version.metadata?.cast,
       version.metadata?.actors,
       version.metadata?.actor,
-      version.metadata?.director,
       version.metadata?.castDetails,
-      version.metadata?.movie_data,
-      version.metadata?.data,
     ]),
   );
 }
@@ -342,21 +352,25 @@ function withSeriesVersionContext(episode, { series, episodes, versions, selecte
 
 export default function SeriesDetail({
   series,
+  history = [],
   audioSelections = {},
   onClose,
   onPlayEpisode,
   onSelectLanguage,
   onDownloadEpisode,
+  isFavorite = false,
+  onToggleFavorite,
 }) {
   const [episodes, setEpisodes] = useState([]);
   const [status, setStatus] = useState('');
+  const [episodeState, setEpisodeState] = useState('loading');
   const [detailedSeries, setDetailedSeries] = useState(null);
   const [selectedVersionId, setSelectedVersionId] = useState('');
   const [selectedSeasonNumber, setSelectedSeasonNumber] = useState(1);
   const [showAllVersions, setShowAllVersions] = useState(false);
   const [showFullDescription, setShowFullDescription] = useState(false);
   const [showAllCast, setShowAllCast] = useState(false);
-  const [tmdbCastPhotos, setTmdbCastPhotos] = useState({});
+  const [tmdbCastMembers, setTmdbCastMembers] = useState([]);
 
   const versions = useMemo(() => getProviderMediaVersions(series), [series]);
   const selectionKey = useMemo(() => getMediaVersionSelectionKey(series), [series]);
@@ -376,7 +390,7 @@ export default function SeriesDetail({
     setShowAllVersions(false);
     setShowFullDescription(false);
     setShowAllCast(false);
-    setTmdbCastPhotos({});
+    setTmdbCastMembers([]);
   }, [defaultVersionId, series?.id]);
 
   useEffect(() => {
@@ -424,17 +438,22 @@ export default function SeriesDetail({
 
     setEpisodes(seededEpisodes);
     setStatus('');
+    setEpisodeState(getSeriesDetailState({ episodes: seededEpisodes }));
 
     async function loadXtreamEpisodes() {
       if (!series) return;
 
       const fetchTarget = buildSeriesFetchTarget(series, selectedVersion);
       if (seededEpisodes.length || fetchTarget?.metadata?.xtreamType !== 'series') {
-        if (!seededEpisodes.length) setStatus('No episodes were found for this audio version.');
+        if (!seededEpisodes.length) {
+          setStatus('No episodes were found for this audio version.');
+          setEpisodeState('empty');
+        }
         return;
       }
 
       setStatus(`Loading ${selectedLanguageLabel} episodes...`);
+      setEpisodeState('loading');
       try {
         const languageCode = getMediaLanguageCode(selectedVersion);
         const languageName = getMediaLanguageLabel(selectedVersion);
@@ -456,8 +475,12 @@ export default function SeriesDetail({
         if (cancelled) return;
         setEpisodes(nextEpisodes);
         setStatus(nextEpisodes.length ? '' : 'No episodes were found for this audio version.');
+        setEpisodeState(getSeriesDetailState({ episodes: nextEpisodes }));
       } catch (error) {
-        if (!cancelled) setStatus(error.message);
+        if (!cancelled) {
+          setStatus(error.message || 'Series episodes could not be loaded.');
+          setEpisodeState('error');
+        }
       }
     }
 
@@ -474,26 +497,24 @@ export default function SeriesDetail({
     [seasons, selectedSeasonNumber],
   );
   const artwork = getArtwork(activeSeries) || getArtwork(series);
+  const backdropArtwork = getBackdropArtwork(activeSeries) || getBackdropArtwork(series);
   const description = getSeriesDescription(activeSeries);
-  const castMembers = useMemo(() => getSeriesCast(activeSeries), [activeSeries]);
+  const providerCastMembers = useMemo(() => getSeriesCast(activeSeries), [activeSeries]);
+  const castMembers = useMemo(() => mergeCastMembers(providerCastMembers, tmdbCastMembers), [providerCastMembers, tmdbCastMembers]);
   const visibleCastMembers = showAllCast ? castMembers : castMembers.slice(0, 8);
   const metadataParts = getSeriesMetadataParts(activeSeries, selectedVersion, versions, seasons, episodes);
   const castSearchTitle = activeSeries?.displayTitle || activeSeries?.cleanTitle || activeSeries?.seriesTitle || activeSeries?.title || series?.title || '';
 
   // Lazily fetch real headshots from TMDB for name-only cast (see MovieDetail).
   useEffect(() => {
-    if (!castMembers.some((member) => !member.image)) return undefined;
+    if (!castSearchTitle) return undefined;
     let cancelled = false;
     fetchTmdbCast({ mediaType: 'series', title: castSearchTitle, year: getSeriesYear(activeSeries) }).then((cast) => {
       if (cancelled || !cast.length) return;
-      const photos = {};
-      for (const person of cast) {
-        if (person.photo) photos[person.name.toLowerCase()] = person.photo;
-      }
-      if (Object.keys(photos).length) setTmdbCastPhotos(photos);
+      setTmdbCastMembers(cast.map((person) => ({ name: person.name, image: person.photo || '', character: person.character || '' })));
     });
     return () => { cancelled = true; };
-  }, [castMembers, castSearchTitle, activeSeries]);
+  }, [castSearchTitle, activeSeries]);
 
   useEffect(() => {
     if (!seasons.length) return;
@@ -509,6 +530,33 @@ export default function SeriesDetail({
     onSelectLanguage?.(series, version);
   }
 
+  function getPlayableEpisode(episode) {
+    return withSavedWatchProgress(history, withSeriesVersionContext(episode, {
+      series: activeSeries,
+      episodes,
+      versions,
+      selectedVersion,
+      artwork,
+    }));
+  }
+
+  const resumeCandidates = (selectedSeason?.episodes || [])
+    .map((episode) => {
+      const playableEpisode = getPlayableEpisode(episode);
+      return {
+        episode,
+        playableEpisode,
+        watchProgress: getWatchProgress(history, playableEpisode),
+      };
+    })
+    .filter((candidate) => candidate.watchProgress && !candidate.watchProgress.completed)
+    .sort((left, right) => (
+      Date.parse(right.watchProgress.watchedAt || '') - Date.parse(left.watchProgress.watchedAt || '')
+    ));
+  const primaryEpisode = resumeCandidates[0]?.episode || selectedSeason?.episodes?.[0] || null;
+  const primaryPlayableEpisode = primaryEpisode ? getPlayableEpisode(primaryEpisode) : null;
+  const primaryWatchProgress = primaryPlayableEpisode ? getWatchProgress(history, primaryPlayableEpisode) : null;
+
   return (
     <AnimatePresence>
       <motion.div
@@ -519,7 +567,7 @@ export default function SeriesDetail({
       >
         <div className="catalog-detail-page">
           <div className="catalog-detail-backdrop-art">
-            <ProxiedArtwork src={artwork} fallback={null} />
+            <ProxiedArtwork src={backdropArtwork} fallbackSrc={artwork} fallback={null} />
           </div>
           <div className="catalog-detail-gradient" />
 
@@ -532,7 +580,9 @@ export default function SeriesDetail({
           <section className="catalog-detail-hero">
             <div className="catalog-detail-copy">
               <span className="eyebrow">Series</span>
-              <h1>{activeSeries?.displayTitle || activeSeries?.title || series.title}</h1>
+              <h1 dir={getSeriesTextDirection(activeSeries?.displayTitle || activeSeries?.title || series.title)}>
+                {activeSeries?.displayTitle || activeSeries?.title || series.title}
+              </h1>
               <div className="catalog-detail-facts">
                 <span>{selectedLanguageLabel}</span>
                 <span>{episodes.length || 0} episodes</span>
@@ -544,29 +594,31 @@ export default function SeriesDetail({
                 </div>
               ) : null}
               <div className={`catalog-detail-description ${showFullDescription ? 'expanded' : ''}`}>
-                <p>{description}</p>
+                <p dir={getSeriesTextDirection(description)}>{description}</p>
                 {description.length > 220 ? (
                   <button type="button" onClick={() => setShowFullDescription((current) => !current)}>
                     {showFullDescription ? 'Read Less' : 'Read More'}
                   </button>
                 ) : null}
               </div>
-              {selectedSeason?.episodes?.[0] ? (
-                <button
-                  type="button"
-                  className="catalog-detail-primary"
-                  onClick={() => onPlayEpisode(withSeriesVersionContext(selectedSeason.episodes[0], {
-                    series: activeSeries,
-                    episodes,
-                    versions,
-                    selectedVersion,
-                    artwork,
-                  }))}
-                >
-                  <span className="catalog-play-icon" />
-                  Play
-                </button>
-              ) : null}
+              <div className="catalog-detail-cta-row">
+                {primaryPlayableEpisode ? (
+                  <button type="button" className="catalog-detail-primary" onClick={() => onPlayEpisode(primaryPlayableEpisode)}>
+                    <span className="catalog-play-icon" />
+                    {primaryWatchProgress && !primaryWatchProgress.completed
+                      ? `Resume S${primaryEpisode.seasonNumber || 1} E${primaryEpisode.episodeNumber || 1} at ${formatPlaybackTime(primaryWatchProgress.progressSeconds)}`
+                      : (primaryWatchProgress?.completed ? 'Play Again' : 'Play')}
+                  </button>
+                ) : null}
+                {onToggleFavorite ? (
+                  <button type="button" className={`catalog-detail-list-button${isFavorite ? ' is-active' : ''}`} aria-pressed={isFavorite} onClick={() => onToggleFavorite(series)}>
+                    <Heart size={17} fill={isFavorite ? 'currentColor' : 'none'} /> {isFavorite ? 'In Watchlist' : 'Watchlist'}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="catalog-detail-poster" aria-hidden="true">
+              <ProxiedArtwork src={artwork} fallbackSrc={backdropArtwork} fallback={null} />
             </div>
           </section>
 
@@ -575,11 +627,11 @@ export default function SeriesDetail({
               <div className="catalog-detail-card">
                 <div className="catalog-card-heading">
                   <h2><Users size={18} /> Cast</h2>
-                  <span>{castMembers.length} listed</span>
+                  <span>{castMembers.length} people</span>
                 </div>
                 <div className="catalog-cast-list">
                   {visibleCastMembers.map((member) => {
-                    const castPhoto = member.image || tmdbCastPhotos[member.name.toLowerCase()] || '';
+                    const castPhoto = member.image || '';
                     return (
                     <span key={member.name}>
                       <b>
@@ -588,7 +640,7 @@ export default function SeriesDetail({
                           : getCastInitials(member.name)}
                       </b>
                       <strong>{member.name}</strong>
-                      <small>{member.character || 'Cast'}</small>
+                      {member.character ? <small>{member.character}</small> : null}
                     </span>
                     );
                   })}
@@ -601,7 +653,7 @@ export default function SeriesDetail({
               </div>
             ) : null}
 
-            <div className="catalog-detail-card catalog-versions-card">
+            {versions.length > 1 ? <div className="catalog-detail-card catalog-versions-card">
               <div className="catalog-card-heading">
                 <h2><Languages size={18} /> Versions</h2>
                 <span>{selectedLanguageLabel}</span>
@@ -637,14 +689,21 @@ export default function SeriesDetail({
                   </button>
                 ) : null}
               </div>
-            </div>
+            </div> : null}
 
             <div className="catalog-detail-card series-episodes-card">
               <div className="catalog-card-heading">
                 <h2>Seasons</h2>
-                <span>{selectedSeason ? `Season ${selectedSeason.seasonNumber}` : selectedLanguageLabel}</span>
+                <span>
+                  {selectedSeason
+                    ? selectedSeason.seasonNumber === null
+                      ? 'Unnumbered'
+                      : selectedSeason.seasonNumber === 0
+                        ? 'Specials'
+                        : `Season ${selectedSeason.seasonNumber}`
+                    : selectedLanguageLabel}
+                </span>
               </div>
-              {status ? <div className="series-status">{status}</div> : null}
               {seasons.length ? (
                 <>
                   <div className="catalog-season-tabs" aria-label="Seasons">
@@ -655,7 +714,7 @@ export default function SeriesDetail({
                         className={season.seasonNumber === selectedSeason?.seasonNumber ? 'active' : ''}
                         onClick={() => setSelectedSeasonNumber(season.seasonNumber)}
                       >
-                        Season {season.seasonNumber}
+                        {season.seasonNumber === null ? 'Unnumbered' : season.seasonNumber === 0 ? 'Specials' : `Season ${season.seasonNumber}`}
                       </button>
                     ))}
                   </div>
@@ -663,18 +722,15 @@ export default function SeriesDetail({
                     {(selectedSeason?.episodes || []).map((episode) => {
                       const episodeArtwork = getArtwork(episode) || artwork;
                       const episodeRuntime = getEpisodeRuntime(episode);
+                      const playableEpisode = getPlayableEpisode(episode);
+                      const watchProgress = getWatchProgress(history, playableEpisode);
                       return (
                         <button
                           type="button"
-                          className="catalog-detail-episode"
+                          className={`catalog-detail-episode${watchProgress ? ' has-watch-progress' : ''}${watchProgress?.completed ? ' is-watched' : ''}`}
                           key={`${selectedVersion?.id || 'default'}-${episode.id}`}
-                          onClick={() => onPlayEpisode(withSeriesVersionContext(episode, {
-                            series: activeSeries,
-                            episodes,
-                            versions,
-                            selectedVersion,
-                            artwork,
-                          }))}
+                          style={watchProgress ? { '--watch-progress': `${watchProgress.completed ? 100 : watchProgress.percent}%` } : undefined}
+                          onClick={() => onPlayEpisode(playableEpisode)}
                         >
                           <div className="catalog-episode-thumb">
                             <ProxiedArtwork src={episodeArtwork} fallback={null} />
@@ -682,10 +738,26 @@ export default function SeriesDetail({
                           </div>
                           <div>
                             <small>
-                              Season {episode.seasonNumber || 1}, Episode {episode.episodeNumber || 1}
+                              {episode.seasonNumber === null
+                                ? 'Unnumbered episode'
+                                : episode.seasonNumber === 0
+                                  ? `Specials${episode.episodeNumber === null ? '' : ` · Episode ${episode.episodeNumber}`}`
+                                  : `Season ${episode.seasonNumber}${episode.episodeNumber === null ? '' : `, Episode ${episode.episodeNumber}`}`}
                               {episodeRuntime ? ` · ${episodeRuntime}` : ''}
                             </small>
-                            <strong>{episode.episodeTitle || episode.title}</strong>
+                            <strong dir={getSeriesTextDirection(episode.episodeTitle || episode.title)}>
+                              {episode.episodeTitle || episode.title}
+                            </strong>
+                            {watchProgress ? (
+                              <span className={`catalog-watch-status${watchProgress.completed ? ' is-complete' : ''}`}>
+                                {watchProgress.completed ? <CheckCircle2 size={14} /> : <Clock3 size={14} />}
+                                <span>
+                                  {watchProgress.completed
+                                    ? `Watched ${watchProgress.watchedAtLabel}`
+                                    : `${watchProgress.percent}% watched · Resume at ${formatPlaybackTime(watchProgress.progressSeconds)} · ${watchProgress.watchedAtLabel}`}
+                                </span>
+                              </span>
+                            ) : null}
                             {episode.description ? <p>{episode.description}</p> : null}
                           </div>
                           {onDownloadEpisode ? (
@@ -696,25 +768,13 @@ export default function SeriesDetail({
                               aria-label={`Download ${episode.episodeTitle || episode.title || 'episode'}`}
                               onClick={(event) => {
                                 event.stopPropagation();
-                                onDownloadEpisode(withSeriesVersionContext(episode, {
-                                  series: activeSeries,
-                                  episodes,
-                                  versions,
-                                  selectedVersion,
-                                  artwork,
-                                }));
+                                onDownloadEpisode(playableEpisode);
                               }}
                               onKeyDown={(event) => {
                                 if (event.key !== 'Enter' && event.key !== ' ') return;
                                 event.preventDefault();
                                 event.stopPropagation();
-                                onDownloadEpisode(withSeriesVersionContext(episode, {
-                                  series: activeSeries,
-                                  episodes,
-                                  versions,
-                                  selectedVersion,
-                                  artwork,
-                                }));
+                                onDownloadEpisode(playableEpisode);
                               }}
                             >
                               <Download size={16} />
@@ -727,7 +787,9 @@ export default function SeriesDetail({
                   </div>
                 </>
               ) : (
-                <p className="catalog-detail-empty">{status || 'No episodes were found for this version.'}</p>
+                <p className={`catalog-detail-empty is-${episodeState}`}>
+                  {status || 'No episodes were found for this version.'}
+                </p>
               )}
             </div>
           </section>

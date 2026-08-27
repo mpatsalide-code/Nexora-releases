@@ -1,9 +1,24 @@
 const { chmodSync, existsSync, unlinkSync } = require('node:fs');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { redactDiagnosticValue, redactText } = require('./diagnostic-redaction.cjs');
 
 const MPV_CONNECT_RETRIES = 50;
 const MPV_CONNECT_DELAY_MS = 80;
+// --idle=yes (see playMpvCandidate) deliberately keeps mpv running across
+// minor recoverable hiccups instead of exiting — but that also means a
+// genuinely dead candidate (404, dead CDN URL, unreadable file) never makes
+// mpv exit at all, so handleMpvExit/handleMpvFailure's retry/fallback chain
+// would never trigger and mpv would just sit idle indefinitely. This
+// watchdog treats "no file-loaded event within this long" the same as a
+// process exit.
+const MPV_LOAD_TIMEOUT_MS = 12000;
+// Height (px) of Nexora's own control strip at the bottom of the player —
+// see getMpvWindowBounds below. Must match .mpv-control-strip in
+// src/styles/index.css.
+const MPV_STRIP_HEIGHT_PX = 100;
 const MPV_MISSING_MESSAGE = 'Nexora Player is not included in this build.';
 const VLC_MISSING_MESSAGE = 'VLC fallback is not installed or could not be opened.';
 
@@ -21,6 +36,32 @@ function sanitizeTitle(value = 'Nexora') {
 
 function uniqueCandidates(candidates) {
   return Array.from(new Set(candidates.filter(Boolean)));
+}
+
+function buildMpvIpcPath() {
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\nexora-mpv-${process.pid}-${Date.now()}`;
+  }
+  return path.join(os.tmpdir(), `nexora-mpv-${process.pid}-${Date.now()}.sock`);
+}
+
+// mpv wants a single --http-header-fields=k: v,k2: v2 style string.
+function buildHttpHeaderArg(headers = {}) {
+  const entries = Object.entries(headers || {})
+    .filter(([name, value]) => name && value)
+    .map(([name, value]) => `${name}: ${value}`);
+  return entries.length ? entries.join(',') : '';
+}
+
+function isPlayableUrl(url) {
+  const text = safeString(url);
+  if (!text) return false;
+  try {
+    const parsed = new URL(text);
+    return ['http:', 'https:', 'file:'].includes(parsed.protocol);
+  } catch {
+    return false;
+  }
 }
 
 function getResourcesPath() {
@@ -100,7 +141,7 @@ function getAdvancedPlaybackSupport() {
 function logMpvLifecycle(label, details = {}) {
   console.info(label, {
     at: new Date().toISOString(),
-    ...details,
+    ...redactDiagnosticValue(details),
   });
 }
 
@@ -152,14 +193,219 @@ class PlaybackManager {
     }
   }
 
+  // Builds the initial per-launch state object (every field referenced
+  // elsewhere in this class — handleMpvMessage/handleMpvExit/handleMpvFailure/
+  // destroyMpvWindow all read from `this.mpv`) and kicks off the first
+  // candidate. Candidates are tried in order by playMpvCandidate/
+  // handleMpvFailure until one plays or the list is exhausted.
   async startMpv(payload = {}) {
-    void payload;
-    return {
-      ok: false,
-      disabled: true,
-      error: 'External mpv playback is disabled. Nexora uses the in-app HTML5 video player only.',
-      code: 'MPV_DISABLED',
+    await this.stopMpv({ silent: true });
+
+    const rawCandidates = Array.isArray(payload.candidates) && payload.candidates.length
+      ? payload.candidates
+      : [{ url: payload.url, headers: payload.headers, userAgent: payload.userAgent }];
+    const candidates = rawCandidates
+      .filter((candidate) => candidate && isPlayableUrl(candidate.url))
+      .map((candidate) => ({
+        url: safeString(candidate.url),
+        headers: candidate.headers && typeof candidate.headers === 'object' ? candidate.headers : {},
+        userAgent: safeString(candidate.userAgent),
+      }));
+
+    if (!candidates.length) {
+      return { ok: false, error: 'No playable URL provided to Nexora Player.', code: 'MPV_NO_URL' };
+    }
+
+    const mpvPath = getFirstExecutableCandidate(getBundledMpvCandidates());
+    if (!mpvPath) {
+      return { ok: false, error: MPV_MISSING_MESSAGE, code: 'MPV_MISSING' };
+    }
+
+    this.mpv = {
+      loaded: false,
+      retries: 0,
+      maxRetries: 3,
+      candidates,
+      baseIndex: 0,
+      index: 0,
+      ipcPath: '',
+      socket: null,
+      child: null,
+      title: sanitizeTitle(payload.title),
+      mediaType: safeString(payload.mediaType) || 'unknown',
+      userStop: false,
+      userClosedMpv: false,
+      stderr: '',
+      window: null,
+      embedWid: '',
+      _window_listeners: null,
+      loadTimeoutId: null,
     };
+
+    void this.playMpvCandidate(0);
+    return { ok: true };
+  }
+
+  // (Re)launches the candidate at `index` as a fresh mpv child process —
+  // called both for the initial launch (from startMpv) and for retries/
+  // fallbacks (from handleMpvFailure, which already implements the
+  // retry-then-next-candidate policy and just needs this to do the actual
+  // spawn+connect).
+  async playMpvCandidate(index) {
+    if (!this.mpv) return;
+    const candidate = this.mpv.candidates[index];
+    if (!candidate || !isPlayableUrl(candidate.url)) {
+      this.handleMpvFailure('No playable candidate URL for mpv.');
+      return;
+    }
+    this.mpv.index = index;
+
+    const mpvPath = getFirstExecutableCandidate(getBundledMpvCandidates());
+    if (!mpvPath) {
+      this.send({ engine: 'mpv', type: 'error', exhausted: true, message: MPV_MISSING_MESSAGE });
+      this.mpv = null;
+      return;
+    }
+
+    const ipcPath = buildMpvIpcPath();
+    this.mpv.ipcPath = ipcPath;
+
+    const bounds = this.getMpvWindowBounds();
+    const args = [
+      // No file argument here, deliberately — loaded via IPC's `loadfile`
+      // once connectMpvIpc has attached the socket, so we can't miss the
+      // file-loaded event to a startup race (see connectMpvIpc).
+      `--input-ipc-server=${ipcPath}`,
+      '--idle=yes',
+      '--force-window=yes',
+      '--osc=no',
+      '--osd-level=0',
+      '--no-input-default-bindings',
+      '--input-vo-keyboard=no',
+      '--no-border',
+      // No --ontop: mpv's window is now sized to exactly the region above
+      // the control strip (see getMpvWindowBounds), so it no longer
+      // spatially overlaps Nexora's own controls at all — nothing to stay
+      // "on top of" there, and --ontop was actually covering/blocking the
+      // strip since it forced mpv above every window system-wide.
+      '--keep-open=yes',
+      `--title=${sanitizeTitle(this.mpv.title)}`,
+      '--hwdec=auto-safe',
+      // This build has no plain OpenGL/cocoa GPU context compiled in — only
+      // `macvk` (Metal-backed Vulkan) and `displayvk` (confirmed via
+      // `mpv --gpu-context=help`). macvk routes through Apple's native
+      // Metal framework, not an external Vulkan ICD/MoltenVK install, so
+      // this has no missing-driver risk despite the "Vulkan" name. `auto`
+      // lets mpv pick the right context rather than hardcoding a name that
+      // could change across mpv versions.
+      '--vo=gpu',
+      '--gpu-context=auto',
+      `--geometry=${bounds.width}x${bounds.height}+${bounds.x}+${bounds.y}`,
+      '--autofit-larger=100%x100%',
+    ];
+
+    const headerString = buildHttpHeaderArg(candidate.headers);
+    if (headerString) args.push(`--http-header-fields=${headerString}`);
+    if (candidate.userAgent) args.push(`--user-agent=${candidate.userAgent}`);
+    // --cache=auto (mpv's own default) is supposed to enable this
+    // automatically for network sources, but the candidate URL here is
+    // always Nexora's local proxy (127.0.0.1:<port>/proxy?...) even for
+    // remote provider content — an "imperfect heuristic" (mpv's own words)
+    // may not recognize that as network-ish. Setting it explicitly for VOD
+    // too removes the ambiguity and smooths out seeking on remote content.
+    if (['live', 'movie', 'series'].includes(this.mpv.mediaType)) {
+      args.push('--cache=yes', '--demuxer-max-bytes=64MiB');
+    }
+
+    logMpvLifecycle('MPV_SPAWN', {
+      index,
+      mediaType: this.mpv.mediaType,
+      title: sanitizeTitle(this.mpv.title),
+    });
+    this.send({ engine: 'mpv', type: 'status', status: 'starting', candidateIndex: this.mpv.baseIndex + index });
+
+    let child;
+    try {
+      child = spawn(mpvPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch (error) {
+      this.handleMpvFailure(`spawn failed: ${error.message}`);
+      return;
+    }
+
+    this.mpv.child = child;
+    this.mpv.stderr = '';
+    child.stderr?.on('data', (chunk) => {
+      if (!this.mpv) return;
+      this.mpv.stderr = redactText(`${this.mpv.stderr}${chunk.toString()}`).slice(-4000);
+    });
+    child.on('error', (error) => this.handleMpvFailure(`mpv process error: ${redactText(error.message)}`));
+    child.on('exit', (code, signal) => this.handleMpvExit(code, signal));
+
+    // See MPV_LOAD_TIMEOUT_MS above: --idle=yes means a dead candidate never
+    // makes mpv exit on its own, so nothing would otherwise catch this.
+    const launchedMpvState = this.mpv;
+    launchedMpvState.loadTimeoutId = setTimeout(() => {
+      if (this.mpv !== launchedMpvState || this.mpv.loaded) return;
+      this.handleMpvFailure('mpv did not report the stream as loaded within the expected time.');
+    }, MPV_LOAD_TIMEOUT_MS);
+
+    await this.connectMpvIpc(ipcPath);
+  }
+
+  clearMpvLoadTimeout() {
+    if (this.mpv?.loadTimeoutId) {
+      clearTimeout(this.mpv.loadTimeoutId);
+      this.mpv.loadTimeoutId = null;
+    }
+  }
+
+  // v1 positioning: mpv gets its own top-level (borderless) Cocoa window —
+  // mpv's --wid embedding does not work on macOS, only X11/Windows. Sized to
+  // the main Electron window's content area MINUS a fixed-height strip at
+  // the bottom, where Nexora's own controls live (src/styles/index.css
+  // .mpv-control-strip) — so the two windows never spatially overlap.
+  // That's what makes the controls reliably clickable/hoverable without any
+  // window-stacking (--ontop) or transparency trickery: in the strip's
+  // screen region there's only ever one window (Electron's), so z-order
+  // between it and mpv doesn't matter there. Verified empirically that
+  // mpv's `geometry` property genuinely live-repositions/resizes an
+  // already-open window at runtime (osd-width/osd-height reflect the new
+  // size immediately after the set_property call), so no OS-level window
+  // automation (e.g. AppleScript/Accessibility permissions) is needed.
+  //
+  // MPV_STRIP_HEIGHT_PX must match .mpv-control-strip's height in
+  // src/styles/index.css — kept as a plain duplicated constant rather than
+  // measured/passed over IPC since the strip is a fixed size, not dynamic.
+  getMpvWindowBounds() {
+    const window = this.getWindow();
+    if (!window || window.isDestroyed()) return { x: 0, y: 0, width: 1280, height: 720 - MPV_STRIP_HEIGHT_PX };
+    const bounds = window.getContentBounds();
+    return {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: Math.max(0, bounds.height - MPV_STRIP_HEIGHT_PX),
+    };
+  }
+
+  repositionMpvWindow() {
+    if (!this.mpv?.socket || this.mpv.socket.destroyed) return;
+    const bounds = this.getMpvWindowBounds();
+    this.command(['set_property', 'geometry', `${bounds.width}x${bounds.height}+${bounds.x}+${bounds.y}`]);
+  }
+
+  // Deliberately not a static --ontop at spawn — that would keep mpv above
+  // every other app system-wide, not just Nexora. Toggled live instead, in
+  // response to the main window's focus/blur (see createWindow in main.cjs):
+  // `ontop` only while Nexora itself is the active app, so mpv's window
+  // reliably stays above Nexora's own (now correctly non-overlapping)
+  // content when the user interacts with it, without rudely covering
+  // unrelated apps once the user switches away. `ontop` is a genuine
+  // runtime-settable IPC property here, not just a start-time option —
+  // verified directly (set_property/get_property round-trip cleanly).
+  setMpvOnTop(onTop) {
+    if (!this.mpv?.socket || this.mpv.socket.destroyed) return;
+    this.command(['set_property', 'ontop', Boolean(onTop)]);
   }
 
   async connectMpvIpc(ipcPath) {
@@ -178,6 +424,14 @@ class PlaybackManager {
         this.mpv.socket = socket;
         this.attachMpvSocket(socket);
         this.observeMpv();
+        // mpv is spawned idle with no file argument specifically so this is
+        // the first thing it's ever asked to load — issuing it only once
+        // our socket is attached guarantees we can't miss the file-loaded
+        // event to a race (mpv finishing "loading" before we've connected,
+        // which happens easily for small/fast files like audio-only
+        // candidates, since JSON IPC has no event replay).
+        const candidate = this.mpv.candidates[this.mpv.index];
+        if (candidate?.url) this.command(['loadfile', candidate.url, 'replace']);
         return;
       } catch {
         await sleep(MPV_CONNECT_DELAY_MS);
@@ -225,6 +479,7 @@ class PlaybackManager {
     if (message.event === 'file-loaded') {
       this.mpv.loaded = true;
       this.mpv.retries = 0;
+      this.clearMpvLoadTimeout();
       logMpvLifecycle('NEXORA_PLAYER_READY', {
         backend: 'mpv',
         title: sanitizeTitle(this.mpv.title),
@@ -363,6 +618,7 @@ class PlaybackManager {
 
   cleanupCurrentMpvProcess(clearSocket = true) {
     if (!this.mpv) return;
+    this.clearMpvLoadTimeout();
     if (clearSocket && this.mpv.socket) {
       this.mpv.socket.destroy();
       this.mpv.socket = null;

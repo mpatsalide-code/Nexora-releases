@@ -3,12 +3,14 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  CreditCard,
   FileText,
   HelpCircle,
   List,
   LogOut,
   Mail,
   RefreshCw,
+  Settings,
   Shield,
   Sparkles,
   Star,
@@ -19,7 +21,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../auth/AuthProvider.jsx';
 import { PREMIUM_PLANS } from '../services/premiumPlans.js';
 import { syncSubscriptionStatus } from '../services/subscriptionService.js';
-import { NEXORA_THEME_OPTIONS, normalizeNexoraTheme } from '../services/themeService.js';
 import {
   getDevPremiumBypassStatus,
   setDevPremiumBypassEnabled,
@@ -135,12 +136,6 @@ function getInitials(name) {
     .join('') || 'N';
 }
 
-function getThemeChipLabel(theme) {
-  return String(theme.displayName || theme.id || '')
-    .replace(/^Nexora\s+/i, '')
-    .trim();
-}
-
 function SettingsRow({ icon: Icon, title, detail, value, onClick, disabled = false }) {
   return (
     <button type="button" className="iptv-settings-row" onClick={onClick} disabled={disabled}>
@@ -173,12 +168,12 @@ export default function IptvAccountModal({
   playlists,
   counts = {},
   settings = {},
-  nexoraTheme = 'purple',
   onClose,
   onOpenAdd,
-  onThemeChange,
+  onOpenSettings,
   onUpdateSettings,
   openPremiumModal = false,
+  premiumEntry = false,
 }) {
   const [activeView, setActiveView] = useState(SETTINGS_VIEWS.MAIN);
   const [appInfo, setAppInfo] = useState(null);
@@ -190,6 +185,8 @@ export default function IptvAccountModal({
   const { signOut, isCloudAuthEnabled, getFreshAccessToken } = useAuth();
   const [premiumStatus, setPremiumStatus] = useState('');
   const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalStatus, setPortalStatus] = useState('');
   const [parentalPin, setParentalPin] = useState('');
   const [parentalNewPin, setParentalNewPin] = useState('');
   const [parentalUnlocked, setParentalUnlocked] = useState(false);
@@ -198,8 +195,6 @@ export default function IptvAccountModal({
   const [parentalRemovePin, setParentalRemovePin] = useState('');
   const [parentalRemoveError, setParentalRemoveError] = useState('');
   const totalItems = playlists.reduce((total, playlist) => total + playlistItemCount(playlist), 0);
-  const activeTheme = normalizeNexoraTheme(nexoraTheme);
-  const activeDisplayMode = settings.displayMode === 'tv' ? 'tv' : 'desktop';
   const planLabel = getPlanLabel(settings);
   const username = accountName(user);
   const parentalControls = settings.parentalControls || {};
@@ -271,6 +266,15 @@ export default function IptvAccountModal({
       void window.nexora?.installUpdate?.();
       return;
     }
+    // Retrying installUpdate here would just hit the same code-signing
+    // validation failure again — this app has no Developer ID certificate,
+    // so automatic install genuinely cannot succeed until that changes.
+    // Point the user at a manual download instead of pretending a retry
+    // might work.
+    if (updateState.status === 'install-blocked-unsigned') {
+      window.open('https://nexora-player.xyz', '_blank');
+      return;
+    }
     void window.nexora?.checkForUpdates?.();
   };
 
@@ -283,7 +287,9 @@ export default function IptvAccountModal({
         ? 'Checking…'
         : updateState.status === 'downloading'
           ? `Downloading ${updateState.progress ?? 0}%`
-          : 'Check for Updates';
+          : updateState.status === 'install-blocked-unsigned'
+            ? 'Download manually'
+            : 'Check for Updates';
 
   function updateParentalControl(key, value) {
     onUpdateSettings?.({
@@ -441,6 +447,10 @@ export default function IptvAccountModal({
   }
 
   function closePremiumModal() {
+    if (premiumEntry) {
+      onClose?.();
+      return;
+    }
     setPremiumModalOpen(false);
     setPremiumStatus('');
   }
@@ -469,10 +479,6 @@ export default function IptvAccountModal({
       // AuthProvider.getFreshAccessToken for why relying on cached React
       // state broke this before.
       const accessToken = await getFreshAccessToken();
-      console.log(
-        '[Nexora premium checkout] access token before request:',
-        accessToken ? `present, length=${accessToken.length}, prefix=${accessToken.slice(0, 12)}…` : 'MISSING',
-      );
       if (!accessToken) {
         setPremiumStatus('You must be signed in with a Nexora cloud account to upgrade.');
         return;
@@ -493,6 +499,36 @@ export default function IptvAccountModal({
       setPremiumStatus(error?.message || 'Failed to start checkout.');
     } finally {
       setCheckoutBusy(false);
+    }
+  }
+
+  async function openCustomerPortal() {
+    if (portalBusy) return;
+    if (!window.nexora?.openStripeCustomerPortal) {
+      setPortalStatus('Subscription management is unavailable on this build. Please restart Nexora and try again.');
+      return;
+    }
+    if (!isCloudAuthEnabled) {
+      setPortalStatus('Sign in with a Nexora cloud account to manage your subscription.');
+      return;
+    }
+
+    setPortalBusy(true);
+    setPortalStatus('');
+    try {
+      const accessToken = await getFreshAccessToken();
+      if (!accessToken) {
+        setPortalStatus('Your session expired, please log in again.');
+        return;
+      }
+      const result = await window.nexora.openStripeCustomerPortal(accessToken);
+      if (!result?.ok) {
+        setPortalStatus(result?.error || 'The billing portal could not be opened.');
+      }
+    } catch {
+      setPortalStatus('The billing portal could not be opened. Please try again.');
+    } finally {
+      setPortalBusy(false);
     }
   }
 
@@ -536,6 +572,18 @@ export default function IptvAccountModal({
                 <small>{formatSubscriptionRenewalCopy(settings.nexoraPlusPackage)}</small>
               </span>
             </span>
+            <button
+              type="button"
+              className="account-subscription-manage"
+              onClick={openCustomerPortal}
+              disabled={portalBusy}
+            >
+              <CreditCard size={17} aria-hidden="true" />
+              <span>
+                <strong>{portalBusy ? 'Opening…' : 'Manage subscription'}</strong>
+                <small>Payment method and cancellation</small>
+              </span>
+            </button>
           </div>
         ) : (
           <button type="button" className="iptv-premium-banner premium-ready-banner" onClick={openPremiumPlansModal}>
@@ -550,6 +598,7 @@ export default function IptvAccountModal({
             <span className="iptv-premium-cta">Upgrade</span>
           </button>
         )}
+        {portalStatus ? <p className="account-inline-status" role="status">{portalStatus}</p> : null}
 
         <h2 className="iptv-settings-section-title">Library</h2>
         <div className="iptv-settings-group">
@@ -563,50 +612,14 @@ export default function IptvAccountModal({
           </button>
         </div>
 
-        <h2 className="iptv-settings-section-title">Preferences</h2>
-        <div className="iptv-settings-group iptv-theme-group" aria-label="Theme">
-          <div className="iptv-theme-row">
-            <span>Theme</span>
-            <div className="iptv-theme-selector theme-swatches">
-              {NEXORA_THEME_OPTIONS.map((theme) => (
-                <button
-                  type="button"
-                  key={theme.id}
-                  className={`theme-swatch-chip${activeTheme === theme.id ? ' active' : ''}`}
-                  onClick={() => onThemeChange?.(theme.id)}
-                  aria-pressed={activeTheme === theme.id}
-                  title={theme.displayName}
-                >
-                  <span className="theme-swatch-preview" style={{ '--theme-swatch': theme.accentColor }} />
-                  <small>{getThemeChipLabel(theme)}</small>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="iptv-settings-group iptv-theme-group" aria-label="Display mode">
-          <div className="iptv-theme-row">
-            <span>Display Mode</span>
-            <div className="iptv-segmented-control" role="group" aria-label="Display mode">
-              <button
-                type="button"
-                className={activeDisplayMode === 'desktop' ? 'active' : ''}
-                onClick={() => onUpdateSettings?.({ displayMode: 'desktop' })}
-                aria-pressed={activeDisplayMode === 'desktop'}
-              >
-                Desktop Mode
-              </button>
-              <button
-                type="button"
-                className={activeDisplayMode === 'tv' ? 'active' : ''}
-                onClick={() => onUpdateSettings?.({ displayMode: 'tv' })}
-                aria-pressed={activeDisplayMode === 'tv'}
-              >
-                TV Mode
-              </button>
-            </div>
-          </div>
+        <h2 className="iptv-settings-section-title">Application</h2>
+        <div className="iptv-settings-group">
+          <SettingsRow
+            icon={Settings}
+            title="Settings"
+            detail="Appearance, playback, subtitles, parental controls and account"
+            onClick={onOpenSettings}
+          />
         </div>
 
         {typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.DEV ? (
@@ -639,7 +652,6 @@ export default function IptvAccountModal({
               <small>Signed in</small>
             </span>
           </div>
-          <SettingsRow icon={Shield} title="Parental Control" detail={parentalPinSet ? 'PIN required for non-Kids playback' : 'Set a local playback PIN'} onClick={() => setActiveView(SETTINGS_VIEWS.PARENTAL)} />
         </div>
 
         <div className="iptv-settings-group iptv-signout-group">
@@ -809,9 +821,12 @@ export default function IptvAccountModal({
       <div className="iptv-internal-page">
         <section className="iptv-internal-card legal-copy-card">
           <h2>Privacy Policy</h2>
-          <p>Nexora stores playlists, favorites, watch history, downloads, theme selection and parental control settings locally for the app experience.</p>
-          <p>Nexora does not send your playlist data to a Nexora cloud service from this screen. Provider streams and artwork may be requested from the playlist provider you add.</p>
-          <p>Downloaded file paths and offline metadata are stored locally so the Downloads section can show your offline library.</p>
+          <p>
+            For our full Privacy Policy, including how we handle account data, payments, and third-party services, please visit:{' '}
+            <a href="https://nexora-player.xyz/privacy" target="_blank" rel="noopener noreferrer">
+              https://nexora-player.xyz/privacy
+            </a>
+          </p>
         </section>
       </div>
     );
@@ -824,7 +839,9 @@ export default function IptvAccountModal({
           <h2>Terms of Service</h2>
           <p>Nexora is a media player and IPTV library interface. You are responsible for the playlists, credentials and content sources you add.</p>
           <p>Use Nexora only with content and provider access you are allowed to use. Provider availability, stream quality and artwork are controlled by the provider.</p>
-          <p>Premium functionality is marked as coming soon until billing and account services are fully connected.</p>
+          <p>Premium subscriptions are billed via Stripe on a recurring basis (weekly, monthly, or annually) until cancelled by the user.</p>
+          <p>You may cancel your subscription at any time. Access to Premium features continues until the end of the current billing period.</p>
+          <p>Last updated: July 11, 2026</p>
         </section>
       </div>
     );
@@ -843,6 +860,22 @@ export default function IptvAccountModal({
             <div>
               <dt>Frameworks</dt>
               <dd>Electron, React, Vite, HLS.js, Framer Motion, Lucide React</dd>
+            </div>
+            <div>
+              <dt>Nexora Player</dt>
+              <dd>
+                The optional "Nexora Player" playback engine bundles mpv v0.40.0 and FFmpeg 8.1.2,
+                built from unmodified upstream source under the GNU Lesser General Public License
+                v3 or later (LGPLv3+), with no GPL-only components enabled. You may obtain the
+                exact matching source and this build's configuration from{' '}
+                <a href="https://mpv.io/" target="_blank" rel="noopener noreferrer">mpv.io</a>
+                {' '}and{' '}
+                <a href="https://ffmpeg.org/" target="_blank" rel="noopener noreferrer">ffmpeg.org</a>,
+                or contact us for a copy. Full license text:{' '}
+                <a href="https://www.gnu.org/licenses/lgpl-3.0.html" target="_blank" rel="noopener noreferrer">
+                  gnu.org/licenses/lgpl-3.0
+                </a>.
+              </dd>
             </div>
             <div>
               <dt>License Information</dt>

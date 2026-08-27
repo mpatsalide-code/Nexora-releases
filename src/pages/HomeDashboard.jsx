@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 
 // Stable reference for the "no recent items" case below. A fresh `[]`
@@ -7,19 +7,57 @@ import { AlertTriangle, X } from 'lucide-react';
 // catalog (100k+ items, locale-aware title sort) on every unrelated
 // HomeDashboard re-render, e.g. the ~5s playback-progress autosave tick.
 const EMPTY_RECENT_ITEMS = [];
+const EMPTY_CATEGORY_GROUPS = {
+  live: EMPTY_RECENT_ITEMS,
+  movie: EMPTY_RECENT_ITEMS,
+  series: EMPTY_RECENT_ITEMS,
+};
+const PREMIUM_HISTORY_KEY = 'nexoraPremiumDestination';
+// Keep exactly one published catalog generation. WeakMap entries were only
+// collectible when React released every reference to the old playlists/array
+// keys; alternate fibers can legitimately keep those keys for another commit,
+// which made an entire superseded grouped catalog survive a source refresh.
+let catalogGroupingCache = { key: null, value: null };
+let combinedCatalogCache = [];
+const EMPTY_FAVORITE_RESOLVER_MAPS = {
+  currentItems: new Map(),
+  currentItemsByFavoriteKey: new Map(),
+  groupedItemsByFamily: new Map(),
+};
+
+function getCachedCombinedCatalog(first = EMPTY_RECENT_ITEMS, second = EMPTY_RECENT_ITEMS, third = EMPTY_RECENT_ITEMS) {
+  const cached = combinedCatalogCache.find((entry) => (
+    entry.first === first && entry.second === second && entry.third === third
+  ));
+  if (cached) return cached.value;
+
+  const value = [...first, ...second, ...third];
+  combinedCatalogCache.push({ first, second, third, value });
+  // Search needs both Movie+Series and Live+Movie+Series combinations. Keep
+  // those two current-generation views without recreating either on every
+  // route change; the whole list is cleared atomically on catalog refresh.
+  if (combinedCatalogCache.length > 2) combinedCatalogCache.shift();
+  return value;
+}
 import DashboardSidebar from '../components/DashboardSidebar.jsx';
+import AppShell from '../components/AppShell.jsx';
+import ReferenceHomeSection from '../components/ReferenceHomeSection.jsx';
+import SearchSection from '../components/SearchSection.jsx';
+import LiveTvSection from '../components/LiveTvSection.jsx';
+import MoviesSection from '../components/MoviesSection.jsx';
+import SeriesSection from '../components/SeriesSection.jsx';
 import DownloadsSection from '../components/DownloadsSection.jsx';
 import FavoritesSection from '../components/FavoritesSection.jsx';
+import SettingsSection, { clearTransientSettingsNavigationState } from '../components/SettingsSection.jsx';
 import LibrarySection from '../components/LibrarySection.jsx';
 
-// These are only shown after a user action (opening account settings, adding a
-// playlist, or selecting a movie/series), so they are split out of the main
-// dashboard chunk instead of being paid for on first load.
-const IptvAccountModal = lazy(() => import('../components/IptvAccountModal.jsx'));
-const IptvPlaylistsModal = lazy(() => import('../components/IptvPlaylistsModal.jsx'));
+// These are only shown after a user action (opening Premium/support or
+// selecting a movie/series), so they are split out of the main dashboard chunk
+// instead of being paid for on first load.
 const BugReportModal = lazy(() => import('../components/BugReportModal.jsx'));
 const MovieDetail = lazy(() => import('../components/MovieDetail.jsx'));
 const SeriesDetail = lazy(() => import('../components/SeriesDetail.jsx'));
+const PremiumUpgradeModal = lazy(() => import('../components/PremiumUpgradeModal.jsx'));
 import { fetchM3uPlaylist } from '../services/playlistService.js';
 import { syncSubscriptionStatus, syncSubscriptionStatusThrottled } from '../services/subscriptionService.js';
 import {
@@ -41,12 +79,25 @@ import {
 } from '../services/seriesService.js';
 import { describeXtreamImportWarning, extractXtreamCredentialsFromUrl, fetchXtreamPlaylist } from '../services/xtreamService.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
+import { invalidateCatalogSearchIndex } from '../hooks/useCatalogSearch.js';
+import { clearCatalogSearchTextCache } from '../services/catalogSearchTextCache.js';
+import { createWatchlistResolverMaps } from '../services/watchlistService.js';
 
 const DOWNLOADS_DESKTOP_REQUIRED_MESSAGE = 'Run Nexora in Electron to save this item for offline playback.';
 const NO_DOWNLOAD_SOURCE_MESSAGE = 'This item does not expose a downloadable movie or episode stream.';
 
-function uniqueById(items) {
-  return Array.from(new Map(items.map((item) => [item.id, item])).values());
+function getUniquePlaylistItems(playlists = []) {
+  const itemLists = playlists
+    .map((playlist) => (Array.isArray(playlist?.items) ? playlist.items : EMPTY_RECENT_ITEMS))
+    .filter((items) => items.length);
+  if (!itemLists.length) return EMPTY_RECENT_ITEMS;
+  if (itemLists.length === 1) return itemLists[0];
+
+  const byId = new Map();
+  for (const items of itemLists) {
+    for (const item of items) byId.set(item.id, item);
+  }
+  return Array.from(byId.values());
 }
 
 function getStreamFormatFromUrl(url) {
@@ -136,17 +187,67 @@ function getDownloadTitle(item) {
   return item?.title || 'Nexora media';
 }
 
-export default function HomeDashboard({ user, userData, nexoraTheme, activeSection, onThemeChange, onSectionChange, onPlay }) {
+function HomeDashboard({
+  user,
+  userData,
+  nexoraTheme,
+  activeSection,
+  onThemeChange,
+  onSectionChange,
+  onPlay,
+  onCatalogGenerationReady,
+}) {
   const [selectedMovie, setSelectedMovie] = useState(null);
   const [selectedSeries, setSelectedSeries] = useState(null);
   const [activeModal, setActiveModal] = useState('none');
-  const [openPremiumOnAccount, setOpenPremiumOnAccount] = useState(false);
+  const [settingsResetToken, setSettingsResetToken] = useState(0);
+  const [settingsInitialTab, setSettingsInitialTab] = useState('general');
+  const premiumOriginSectionRef = useRef('home');
+  const currentSection = ['home', 'movie', 'series', 'live', 'favorites', 'downloads', 'search', 'settings'].includes(activeSection) ? activeSection : 'home';
 
   const openPremiumUpgrade = useCallback(() => {
-    setOpenPremiumOnAccount(true);
-    setActiveModal('account');
-  }, []);
-  const currentSection = ['movie', 'series', 'live', 'favorites', 'downloads', 'search'].includes(activeSection) ? activeSection : 'movie';
+    premiumOriginSectionRef.current = currentSection;
+    clearTransientSettingsNavigationState();
+    const originHistoryState = { ...window.history.state };
+    delete originHistoryState[PREMIUM_HISTORY_KEY];
+    window.history.replaceState(originHistoryState, '');
+    window.history.pushState({ ...originHistoryState, [PREMIUM_HISTORY_KEY]: true }, '');
+    setActiveModal('premium');
+  }, [currentSection]);
+
+  const closePremiumUpgrade = useCallback(() => {
+    if (window.history.state?.[PREMIUM_HISTORY_KEY]) {
+      window.history.back();
+      return;
+    }
+    setActiveModal('none');
+    const returnSection = premiumOriginSectionRef.current;
+    if (returnSection !== currentSection) onSectionChange(returnSection);
+  }, [currentSection, onSectionChange]);
+
+  useEffect(() => {
+    function handlePremiumHistoryChange() {
+      if (activeModal !== 'premium') return;
+      setActiveModal('none');
+      const returnSection = premiumOriginSectionRef.current;
+      if (returnSection !== currentSection) onSectionChange(returnSection);
+    }
+
+    function handlePremiumBackShortcut(event) {
+      if (activeModal !== 'premium') return;
+      const isBack = event.key === 'BrowserBack' || (event.altKey && event.key === 'ArrowLeft');
+      if (!isBack && event.key !== 'Escape') return;
+      event.preventDefault();
+      closePremiumUpgrade();
+    }
+
+    window.addEventListener('popstate', handlePremiumHistoryChange);
+    window.addEventListener('keydown', handlePremiumBackShortcut);
+    return () => {
+      window.removeEventListener('popstate', handlePremiumHistoryChange);
+      window.removeEventListener('keydown', handlePremiumBackShortcut);
+    };
+  }, [activeModal, closePremiumUpgrade, currentSection, onSectionChange]);
   const {
     downloads,
     favorites,
@@ -162,16 +263,20 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
     removeHistoryEntry,
     updateSettings,
   } = userData;
-  const importedItems = useMemo(
-    () => uniqueById(playlists.flatMap((playlist) => playlist.items || [])),
+  const cachedCatalog = useMemo(
+    () => (catalogGroupingCache.key === playlists ? catalogGroupingCache.value : null),
     [playlists],
+  );
+  const importedItems = useMemo(
+    () => (cachedCatalog ? EMPTY_RECENT_ITEMS : getUniquePlaylistItems(playlists)),
+    [cachedCatalog, playlists],
   );
 
   // Refresh premium status from Supabase on app load — local settings only
   // ever reflect what was last synced, and nothing else tells the app a
   // subscription changed. See syncSubscriptionStatus for why this can't just
-  // be a cached read. Also synced when the Upgrade to Premium modal opens
-  // (IptvAccountModal).
+  // be a cached read. The standalone PremiumUpgradeModal also refreshes
+  // status whenever the explicit upgrade destination opens.
   useEffect(() => {
     if (!user?.id) return;
     syncSubscriptionStatus(user.id, updateSettings).catch((error) => {
@@ -200,10 +305,12 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
   // that many items (title cleanup, version matching) on the main thread can
   // freeze the UI for seconds, so it runs in a worker instead. See
   // src/workers/catalogGroupingWorker.js.
-  const [liveItems, setLiveItems] = useState([]);
-  const [movieItems, setMovieItems] = useState([]);
-  const [seriesShows, setSeriesShows] = useState([]);
-  const [isCatalogLoading, setIsCatalogLoading] = useState(true);
+  const [liveItems, setLiveItems] = useState(() => cachedCatalog?.liveItems || []);
+  const [movieItems, setMovieItems] = useState(() => cachedCatalog?.movieItems || []);
+  const [seriesShows, setSeriesShows] = useState(() => cachedCatalog?.seriesShows || []);
+  const [categoryGroups, setCategoryGroups] = useState(() => cachedCatalog?.categoryGroups || EMPTY_CATEGORY_GROUPS);
+  const [isCatalogLoading, setIsCatalogLoading] = useState(() => !cachedCatalog);
+  const [catalogError, setCatalogError] = useState('');
   const [toast, setToast] = useState('');
   const toastTimerRef = useRef(0);
 
@@ -218,41 +325,100 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
   const groupingWorkerRef = useRef(null);
   const groupingRequestIdRef = useRef(0);
+  const groupingCacheKeyRef = useRef(playlists);
 
   useEffect(() => {
     const worker = new Worker(new URL('../workers/catalogGroupingWorker.js', import.meta.url), { type: 'module' });
     groupingWorkerRef.current = worker;
     worker.onmessage = (event) => {
-      const { requestId, liveItems: nextLive, movieItems: nextMovies, seriesShows: nextSeries, error } = event.data || {};
+      const {
+        requestId,
+        liveItems: nextLive,
+        movieItems: nextMovies,
+        seriesShows: nextSeries,
+        categoryGroups: nextCategoryGroups,
+        error,
+      } = event.data || {};
       if (requestId !== groupingRequestIdRef.current) return;
       if (error) {
         console.error('Nexora catalog grouping failed.', error);
+        setCatalogError(error);
         setIsCatalogLoading(false);
         return;
       }
-      setLiveItems(nextLive || []);
-      setMovieItems(nextMovies || []);
-      setSeriesShows(nextSeries || []);
+      const result = {
+        liveItems: nextLive || [],
+        movieItems: nextMovies || [],
+        seriesShows: nextSeries || [],
+        categoryGroups: nextCategoryGroups || EMPTY_CATEGORY_GROUPS,
+      };
+      catalogGroupingCache = { key: groupingCacheKeyRef.current, value: result };
+      // A combined array from the previous generation can otherwise remain
+      // strongly owned even after the grouped catalog is replaced.
+      combinedCatalogCache = [];
+      invalidateCatalogSearchIndex();
+      setLiveItems(result.liveItems);
+      setMovieItems(result.movieItems);
+      setSeriesShows(result.seriesShows);
+      setCategoryGroups(result.categoryGroups);
+      setCatalogError('');
       setIsCatalogLoading(false);
+      if (import.meta.env.DEV) {
+        window.__nexoraCatalogGeneration = (window.__nexoraCatalogGeneration || 0) + 1;
+      }
+      clearCatalogSearchTextCache();
+      onCatalogGenerationReady?.(groupingCacheKeyRef.current);
     };
     worker.onerror = (event) => {
       console.error('Nexora catalog grouping worker failed to run.', event.message || event);
+      setCatalogError(event.message || 'The catalog worker stopped unexpectedly.');
       setIsCatalogLoading(false);
     };
     return () => worker.terminate();
-  }, []);
+  }, [onCatalogGenerationReady]);
 
   useEffect(() => {
+    const cached = catalogGroupingCache.key === playlists ? catalogGroupingCache.value : null;
+    if (cached) {
+      setLiveItems(cached.liveItems);
+      setMovieItems(cached.movieItems);
+      setSeriesShows(cached.seriesShows);
+      setCategoryGroups(cached.categoryGroups);
+      setCatalogError('');
+      setIsCatalogLoading(false);
+      return;
+    }
+
     const worker = groupingWorkerRef.current;
     if (!worker) return;
+    setCatalogError('');
     setIsCatalogLoading(true);
+    groupingCacheKeyRef.current = playlists;
     groupingRequestIdRef.current += 1;
     worker.postMessage({ requestId: groupingRequestIdRef.current, importedItems });
-  }, [importedItems]);
+  }, [importedItems, playlists]);
+
+  const retryCatalogGrouping = useCallback(() => {
+    const worker = groupingWorkerRef.current;
+    if (!worker) return;
+    setCatalogError('');
+    setIsCatalogLoading(true);
+    groupingCacheKeyRef.current = playlists;
+    groupingRequestIdRef.current += 1;
+    worker.postMessage({ requestId: groupingRequestIdRef.current, importedItems });
+  }, [importedItems, playlists]);
 
   const groupedCatalogItems = useMemo(
-    () => [...movieItems, ...seriesShows],
-    [movieItems, seriesShows],
+    () => (currentSection === 'search'
+      ? getCachedCombinedCatalog(movieItems, seriesShows)
+      : EMPTY_RECENT_ITEMS),
+    [currentSection, movieItems, seriesShows],
+  );
+  const searchableCatalogItems = useMemo(
+    () => (currentSection === 'search'
+      ? getCachedCombinedCatalog(liveItems, movieItems, seriesShows)
+      : EMPTY_RECENT_ITEMS),
+    [currentSection, liveItems, movieItems, seriesShows],
   );
 
   const favoriteLookup = useMemo(() => {
@@ -273,36 +439,13 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
   }, [favorites]);
 
   const favoriteResolverMaps = useMemo(() => {
-    const currentItems = new Map();
-    const currentItemsByFavoriteKey = new Map();
-    const groupedItemsByFamily = new Map();
-
-    for (const item of liveItems) {
-      if (item?.id) currentItems.set(item.id, item);
-      const favoriteKey = getFavoriteKey(item);
-      if (favoriteKey && !currentItemsByFavoriteKey.has(favoriteKey)) {
-        currentItemsByFavoriteKey.set(favoriteKey, item);
-      }
-    }
-
-    for (const item of groupedCatalogItems) {
-      if (item?.id) currentItems.set(item.id, item);
-      const favoriteKey = getFavoriteKey(item);
-      if (favoriteKey && !currentItemsByFavoriteKey.has(favoriteKey)) {
-        currentItemsByFavoriteKey.set(favoriteKey, item);
-      }
-      const familyKey = getGroupedCatalogKey(item);
-      if (familyKey && !groupedItemsByFamily.has(familyKey)) {
-        groupedItemsByFamily.set(familyKey, item);
-      }
-    }
-
-    return {
-      currentItems,
-      currentItemsByFavoriteKey,
-      groupedItemsByFamily,
-    };
-  }, [groupedCatalogItems, liveItems]);
+    if (!favorites.length) return EMPTY_FAVORITE_RESOLVER_MAPS;
+    return createWatchlistResolverMaps(favorites, {
+      liveItems,
+      movieItems,
+      seriesShows,
+    });
+  }, [favorites, liveItems, movieItems, seriesShows]);
 
   const favoriteItems = useMemo(() => {
     const { currentItems, currentItemsByFavoriteKey, groupedItemsByFamily } = favoriteResolverMaps;
@@ -334,10 +477,16 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
   // playback (progress autosave); keying this Map off `history` too used to
   // rebuild it from the full catalog on that same cadence, freezing the main
   // thread for multiple seconds at a time while the player sat behind it.
-  const liveById = useMemo(
-    () => new Map(liveItems.map((item) => [item.id, item])),
-    [liveItems],
-  );
+  const recentLiveIds = useMemo(() => new Set((history || []).filter((entry) => entry?.type === 'live' && entry.id).map((entry) => entry.id)), [history]);
+  const liveById = useMemo(() => {
+    if (!recentLiveIds.size) return new Map();
+    const resolved = new Map();
+    for (const item of liveItems) {
+      if (recentLiveIds.has(item.id)) resolved.set(item.id, item);
+      if (resolved.size === recentLiveIds.size) break;
+    }
+    return resolved;
+  }, [liveItems, recentLiveIds]);
 
   const recentLiveItems = useMemo(() => {
     const seen = new Set();
@@ -354,14 +503,45 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
   // Same fix as liveById above: these lookup Maps only need to change when
   // the (130k+ item) movie/series catalog changes, not on every ~5s history
   // write from playback progress autosave.
-  const movieByHistoryKey = useMemo(
-    () => new Map(movieItems.map((item) => [getHistoryKey(item), item]).filter(([key]) => key)),
-    [movieItems],
-  );
-  const seriesByFamilyKey = useMemo(
-    () => new Map(seriesShows.map((show) => [getHistoryFamilyKey(show), show]).filter(([key]) => key)),
-    [seriesShows],
-  );
+  const desiredMovieHistoryKeys = useMemo(() => new Set((history || [])
+    .filter((entry) => getHistoryMediaType(entry) === 'movie' && isUnfinishedProgress(entry))
+    .map(getHistoryKey).filter(Boolean)), [history]);
+  const desiredSeriesFamilyKeys = useMemo(() => new Set((history || [])
+    .filter((entry) => ['series', 'episode'].includes(getHistoryMediaType(entry)) && isUnfinishedProgress(entry))
+    .map((entry) => getHistoryKey(entry).match(/^series:([^:]+)/)?.[1]).filter(Boolean)), [history]);
+  const desiredSeriesProviderIds = useMemo(() => new Set((history || [])
+    .filter((entry) => ['series', 'episode'].includes(getHistoryMediaType(entry)) && isUnfinishedProgress(entry))
+    .map((entry) => entry.metadata?.providerSeriesId || entry.metadata?.xtreamSeriesId || entry.metadata?.xtreamId)
+    .map((value) => String(value || '').trim())
+    .filter(Boolean)), [history]);
+  const movieByHistoryKey = useMemo(() => {
+    const resolved = new Map();
+    if (!desiredMovieHistoryKeys.size) return resolved;
+    for (const item of movieItems) {
+      const key = getHistoryKey(item);
+      if (desiredMovieHistoryKeys.has(key)) resolved.set(key, item);
+      if (resolved.size === desiredMovieHistoryKeys.size) break;
+    }
+    return resolved;
+  }, [desiredMovieHistoryKeys, movieItems]);
+  const seriesByFamilyKey = useMemo(() => {
+    const resolved = new Map();
+    if (!desiredSeriesFamilyKeys.size && !desiredSeriesProviderIds.size) return resolved;
+    for (const show of seriesShows) {
+      const key = getHistoryFamilyKey(show);
+      if (desiredSeriesFamilyKeys.has(key)) resolved.set(key, show);
+      const providerIds = new Set([
+        show.metadata?.providerSeriesId,
+        ...(show.metadata?.providerSeriesIds || []),
+        ...((show.versions || []).map((version) => version.metadata?.providerSeriesId || version.metadata?.xtreamId)),
+      ].map((value) => String(value || '').trim()).filter(Boolean));
+      for (const providerId of providerIds) {
+        if (desiredSeriesProviderIds.has(providerId)) resolved.set(`provider:${providerId}`, show);
+      }
+      if (resolved.size >= desiredSeriesFamilyKeys.size + desiredSeriesProviderIds.size) break;
+    }
+    return resolved;
+  }, [desiredSeriesFamilyKeys, desiredSeriesProviderIds, seriesShows]);
 
   const continueWatchingItems = useMemo(() => {
     const seen = new Set();
@@ -379,7 +559,9 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
         resolved = movieByHistoryKey.get(historyKey) || entry;
       } else if (mediaType === 'series' || mediaType === 'episode') {
         const familyMatch = historyKey.match(/^series:([^:]+)/);
-        const series = familyMatch ? seriesByFamilyKey.get(familyMatch[1]) : null;
+        const providerId = entry.metadata?.providerSeriesId || entry.metadata?.xtreamSeriesId || entry.metadata?.xtreamId;
+        const series = (familyMatch ? seriesByFamilyKey.get(familyMatch[1]) : null) ||
+          (providerId ? seriesByFamilyKey.get(`provider:${providerId}`) : null);
         if (series) {
           resolved = {
             ...series,
@@ -402,8 +584,8 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
         historyKey,
         parentSeriesId: entry.parentSeriesId || entry.seriesId || resolved.seriesId || resolved.id || '',
         stableItemId: entry.stableItemId || entry.id || resolved.id || historyKey,
-        seasonNumber: entry.seasonNumber || resolved.seasonNumber || entry.metadata?.seasonNumber || entry.metadata?.season,
-        episodeNumber: entry.episodeNumber || resolved.episodeNumber || entry.metadata?.episodeNumber || entry.metadata?.episode,
+        seasonNumber: entry.seasonNumber ?? resolved.seasonNumber ?? entry.metadata?.seasonNumber ?? entry.metadata?.season ?? null,
+        episodeNumber: entry.episodeNumber ?? resolved.episodeNumber ?? entry.metadata?.episodeNumber ?? entry.metadata?.episode ?? null,
         progressSeconds: entry.progressSeconds,
         durationSeconds: entry.durationSeconds,
         watchedAt: entry.watchedAt,
@@ -426,13 +608,35 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
     [continueWatchingItems],
   );
 
-  const seriesContinueItems = useMemo(
-    () => continueWatchingItems.filter((item) => {
+  const seriesContinueItems = useMemo(() => {
+    const latestBySeries = new Map();
+
+    for (const item of continueWatchingItems) {
       const mediaType = getHistoryMediaType(item);
-      return mediaType === 'series' || mediaType === 'episode';
-    }),
-    [continueWatchingItems],
-  );
+      if (mediaType !== 'series' && mediaType !== 'episode') continue;
+
+      const familyKey = (
+        getHistoryFamilyKey(item.sourceSeries || item) ||
+        item.parentSeriesId ||
+        item.seriesId ||
+        item.seriesTitle ||
+        item.title
+      );
+      if (!familyKey) continue;
+
+      const current = latestBySeries.get(familyKey);
+      const itemWatchedAt = Date.parse(item.watchedAt || '') || 0;
+      const currentWatchedAt = Date.parse(current?.watchedAt || '') || 0;
+      if (!current || itemWatchedAt > currentWatchedAt) {
+        latestBySeries.set(familyKey, item);
+      }
+    }
+
+    return Array.from(latestBySeries.values())
+      .sort((left, right) => (
+        (Date.parse(right.watchedAt || '') || 0) - (Date.parse(left.watchedAt || '') || 0)
+      ));
+  }, [continueWatchingItems]);
 
   const visibleContinueItems = useMemo(() => {
     if (currentSection === 'movie') return movieContinueItems;
@@ -584,7 +788,10 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
   }, [getLiveContext, getMovieContext, getSeriesContext]);
 
   const playMedia = useCallback((item) => {
-    onPlay(getPlayableContext(item));
+    const playable = getPlayableContext(item);
+    onPlay(item?._watchlistReturnSection
+      ? { ...playable, _watchlistReturnSection: item._watchlistReturnSection }
+      : playable);
   }, [getPlayableContext, onPlay]);
 
   const requestDownload = useCallback(async (item) => {
@@ -620,6 +827,7 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
         version: media.sourceItem?.versionDisplayTitle || media.versionDisplayTitle || media.languageCode || '',
         seasonNumber: media.seasonNumber || null,
         episodeNumber: media.episodeNumber || null,
+        durationSeconds: Number(media.durationSeconds || media.duration || media.metadata?.durationSeconds || 0) || 0,
         poster: getDownloadPoster(media),
         headers: getDownloadHeaders(media),
       });
@@ -649,6 +857,12 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
     toggleFavoriteItem(existingFavorite || item);
   }, [favoriteLookup, toggleFavoriteItem]);
 
+  const isGroupedFavorite = useCallback((item) => {
+    if (!item) return false;
+    const itemKey = getFavoriteKey(item);
+    return favoriteLookup.byId.has(item.id) || (itemKey ? favoriteLookup.byKey.has(itemKey) : false);
+  }, [favoriteLookup]);
+
   const handleSelectSeries = useCallback((series) => {
     setSelectedMovie(null);
     setSelectedSeries(series);
@@ -657,8 +871,35 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
   const handleSelectSection = useCallback((section) => {
     setSelectedMovie(null);
     setSelectedSeries(null);
+    if (section === 'settings' && currentSection !== 'settings') {
+      setSettingsInitialTab('general');
+      setSettingsResetToken((value) => value + 1);
+    }
+    if (currentSection === 'settings' && section !== 'settings') {
+      clearTransientSettingsNavigationState();
+      setSettingsResetToken((value) => value + 1);
+    }
     onSectionChange(section);
+  }, [currentSection, onSectionChange]);
+
+  const openAccountSettings = useCallback(() => {
+    setSelectedMovie(null);
+    setSelectedSeries(null);
+    clearTransientSettingsNavigationState();
+    setSettingsInitialTab('account');
+    setSettingsResetToken((value) => value + 1);
+    onSectionChange('settings');
   }, [onSectionChange]);
+
+  useEffect(() => {
+    const handleGlobalSearchShortcut = (event) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      handleSelectSection('search');
+    };
+    window.addEventListener('keydown', handleGlobalSearchShortcut);
+    return () => window.removeEventListener('keydown', handleGlobalSearchShortcut);
+  }, [handleSelectSection]);
 
   const handleSelectMovie = useCallback((movie) => {
     setSelectedSeries(null);
@@ -700,9 +941,17 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
   }, [settings.audioSelections, updateSettings]);
 
   const reloadPlaylist = useCallback(async (playlist) => {
+    // Release search-only ownership before fetching/building a replacement.
+    // Waiting until the grouping worker published was too late: the old index,
+    // old catalog, network result, persistence clone, and worker clone could
+    // overlap and every later refresh retained another full generation.
+    combinedCatalogCache = [];
+    clearCatalogSearchTextCache();
+    invalidateCatalogSearchIndex();
+
     if (playlist.sourceType === 'xtream') {
       const items = await fetchXtreamPlaylist(playlist.xtream || { serverUrl: playlist.sourceUrl }, playlist.name);
-      updatePlaylist({
+      await updatePlaylist({
         ...playlist,
         items,
         itemCount: items.length,
@@ -725,9 +974,10 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
         streamFormat: playlist.xtream?.streamFormat || getStreamFormatFromUrl(playlist.sourceUrl),
       };
       const items = await fetchXtreamPlaylist(xtreamImport, playlist.name);
-      updatePlaylist({
+      await updatePlaylist({
         ...playlist,
         sourceType: 'xtream',
+        sourceUrl: xtreamImport.serverUrl,
         xtream: xtreamImport,
         items,
         itemCount: items.length,
@@ -740,7 +990,7 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
     }
 
     const items = await fetchM3uPlaylist(playlist.sourceUrl, playlist.name);
-    updatePlaylist({
+    await updatePlaylist({
       ...playlist,
       items,
       itemCount: items.length,
@@ -780,38 +1030,107 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
     return () => window.clearInterval(intervalId);
   }, []);
 
-  return (
-    <main className="dashboard-app">
-      {toast ? (
-        <div className="app-toast" role="status">
-          <AlertTriangle size={16} />
-          <span>{toast}</span>
-          <button type="button" onClick={() => setToast('')} aria-label="Dismiss">
-            <X size={14} />
-          </button>
-        </div>
-      ) : null}
-      <DashboardSidebar
-        activeSection={currentSection}
-        counts={counts}
-        isCatalogLoading={isCatalogLoading}
-        nexoraTheme={nexoraTheme}
-        onOpenAccount={() => setActiveModal('account')}
-        onOpenAdd={() => setActiveModal('playlists')}
-        onOpenBugReport={() => setActiveModal('bug-report')}
-        onSelectSection={handleSelectSection}
-      />
+  const toastElement = toast ? (
+    <div className="app-toast" role="status">
+      <AlertTriangle size={16} />
+      <span>{toast}</span>
+      <button type="button" onClick={() => setToast('')} aria-label="Dismiss">
+        <X size={14} />
+      </button>
+    </div>
+  ) : null;
 
-      <section className="dashboard-page">
-        <section className="content-shell dashboard-content-shell">
-          {currentSection === 'favorites' ? (
+  const sidebar = (
+    <DashboardSidebar
+      activeSection={currentSection}
+      counts={counts}
+      isCatalogLoading={isCatalogLoading}
+      nexoraTheme={nexoraTheme}
+      onOpenPremium={openPremiumUpgrade}
+      onOpenBugReport={() => setActiveModal('bug-report')}
+      onSelectSection={handleSelectSection}
+    />
+  );
+
+  return (
+    <>
+      <AppShell sidebar={sidebar} toast={toastElement}>
+        {currentSection === 'home' ? (
+            <ReferenceHomeSection
+              user={user}
+              profileAvatar={settings.profileAvatar}
+              movies={movieItems}
+              series={seriesShows}
+              live={liveItems}
+              continueItems={continueWatchingItems}
+              onPlay={playMedia}
+              onSelectMovie={handleSelectMovie}
+              onSelectSeries={handleSelectSeries}
+              onSearch={() => handleSelectSection('search')}
+              onOpenAccount={openAccountSettings}
+              onOpenPremium={openPremiumUpgrade}
+              onToggleFavorite={toggleGroupedFavorite}
+              onRemoveContinue={removeHistoryEntry}
+              isFavorite={isGroupedFavorite}
+              onViewSection={handleSelectSection}
+            />
+          ) : currentSection === 'live' ? (
+            <LiveTvSection
+              items={liveItems}
+              categoryGroups={categoryGroups.live || EMPTY_RECENT_ITEMS}
+              favorites={favoriteItems}
+              onPlay={playMedia}
+              onToggleFavorite={toggleGroupedFavorite}
+              isCatalogLoading={isCatalogLoading}
+            />
+          ) : currentSection === 'search' ? (
+            <SearchSection
+              userId={user?.id}
+              items={searchableCatalogItems}
+              onPlay={playMedia}
+              onSelectMovie={handleSelectMovie}
+              onSelectSeries={handleSelectSeries}
+              isCatalogLoading={isCatalogLoading}
+            />
+          ) : currentSection === 'movie' ? (
+            <MoviesSection
+              user={user}
+              items={movieItems}
+              categoryGroups={categoryGroups.movie || EMPTY_RECENT_ITEMS}
+              favorites={favoriteItems}
+              isCatalogLoading={isCatalogLoading}
+              catalogError={catalogError}
+              onRetryCatalog={retryCatalogGrouping}
+              onSelectMovie={handleSelectMovie}
+              onToggleFavorite={toggleGroupedFavorite}
+              onSearch={() => handleSelectSection('search')}
+              onOpenAccount={openAccountSettings}
+              onOpenPremium={openPremiumUpgrade}
+            />
+          ) : currentSection === 'series' ? (
+            <SeriesSection
+              user={user}
+              items={seriesShows}
+              categoryGroups={categoryGroups.series || EMPTY_RECENT_ITEMS}
+              favorites={favoriteItems}
+              isCatalogLoading={isCatalogLoading}
+              catalogError={catalogError}
+              onRetryCatalog={retryCatalogGrouping}
+              onSelectSeries={handleSelectSeries}
+              onToggleFavorite={toggleGroupedFavorite}
+              onSearch={() => handleSelectSection('search')}
+              onOpenAccount={openAccountSettings}
+              onOpenPremium={openPremiumUpgrade}
+            />
+          ) : currentSection === 'favorites' ? (
             <FavoritesSection
               favorites={favoriteItems}
+              history={history}
               onPlay={playMedia}
               onSelectMovie={handleSelectMovie}
               onSelectSeries={handleSelectSeries}
               onToggleFavorite={toggleGroupedFavorite}
-              onDownload={requestDownload}
+              onBrowse={() => handleSelectSection('home')}
             />
           ) : currentSection === 'downloads' ? (
             <DownloadsSection
@@ -821,10 +1140,26 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
               onDeleteDownload={removeDownloadRecord}
               onRequestUpgrade={openPremiumUpgrade}
             />
+          ) : currentSection === 'settings' ? (
+            <SettingsSection
+              user={user}
+              settings={settings}
+              playlists={playlists}
+              nexoraTheme={nexoraTheme}
+              onThemeChange={onThemeChange}
+              onUpdateSettings={updateSettings}
+              onOpenPremium={openPremiumUpgrade}
+              onImportPlaylist={addPlaylist}
+              onReloadPlaylist={reloadPlaylist}
+              onRemovePlaylist={removePlaylist}
+              initialTab={settingsInitialTab}
+              resetToken={settingsResetToken}
+            />
           ) : (
             <LibrarySection
               activeSection={currentSection}
               items={activeItems}
+              precomputedCategoryGroups={categoryGroups[currentSection] || EMPTY_RECENT_ITEMS}
               favorites={favoriteItems}
               recentItems={currentSection === 'live' ? recentLiveItems : EMPTY_RECENT_ITEMS}
               continueItems={visibleContinueItems}
@@ -836,54 +1171,43 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
               onDownload={requestDownload}
               isCatalogLoading={isCatalogLoading}
             />
-          )}
-        </section>
-      </section>
+        )}
+      </AppShell>
 
       <Suspense fallback={null}>
         {selectedMovie ? (
           <MovieDetail
             movie={selectedMovie}
+            history={history}
             audioSelections={settings.audioSelections || {}}
             onClose={() => setSelectedMovie(null)}
             onPlayMovie={playMovie}
             onSelectLanguage={rememberMovieLanguage}
+            isFavorite={isGroupedFavorite(selectedMovie)}
+            onToggleFavorite={toggleGroupedFavorite}
           />
         ) : null}
 
         {selectedSeries ? (
           <SeriesDetail
             series={selectedSeries}
+            history={history}
             audioSelections={settings.audioSelections || {}}
             onClose={() => setSelectedSeries(null)}
             onPlayEpisode={playEpisode}
             onSelectLanguage={rememberSeriesLanguage}
             onDownloadEpisode={requestDownload}
+            isFavorite={isGroupedFavorite(selectedSeries)}
+            onToggleFavorite={toggleGroupedFavorite}
           />
         ) : null}
 
-        {activeModal === 'account' ? (
-          <IptvAccountModal
+        {activeModal === 'premium' ? (
+          <PremiumUpgradeModal
             user={user}
-            playlists={playlists}
-            counts={counts}
             settings={settings}
-            nexoraTheme={nexoraTheme}
-            openPremiumModal={openPremiumOnAccount}
-            onClose={() => { setActiveModal('none'); setOpenPremiumOnAccount(false); }}
-            onOpenAdd={() => setActiveModal('playlists')}
-            onThemeChange={onThemeChange}
+            onClose={closePremiumUpgrade}
             onUpdateSettings={updateSettings}
-          />
-        ) : null}
-
-        {activeModal === 'playlists' ? (
-          <IptvPlaylistsModal
-            playlists={playlists}
-            onClose={() => setActiveModal('none')}
-            onImportPlaylist={addPlaylist}
-            onReloadPlaylist={reloadPlaylist}
-            onRemovePlaylist={removePlaylist}
           />
         ) : null}
 
@@ -891,6 +1215,8 @@ export default function HomeDashboard({ user, userData, nexoraTheme, activeSecti
           <BugReportModal onClose={() => setActiveModal('none')} />
         ) : null}
       </Suspense>
-    </main>
+    </>
   );
 }
+
+export default memo(HomeDashboard);

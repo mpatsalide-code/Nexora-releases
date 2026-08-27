@@ -2,7 +2,6 @@ import { Bug } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '../auth/AuthProvider.jsx';
 import { supabase } from '../auth/supabaseClient.js';
-import { getDeviceId } from '../services/deviceId.js';
 
 // process.platform values (exposed synchronously as window.nexora.platform)
 // aren't the friendly names support will actually want to read.
@@ -39,7 +38,6 @@ export default function BugReportModal({ onClose }) {
 
       const { error: insertError } = await supabase.from('bug_reports').insert({
         user_id: user.id,
-        user_email: user.email || '',
         title: title.trim(),
         description: description.trim(),
         app_version: appInfo?.version || '',
@@ -48,8 +46,6 @@ export default function BugReportModal({ onClose }) {
           platform,
           osPlatform: appInfo?.platform || window.nexora?.platform || '',
           appVersion: appInfo?.version || '',
-          deviceId: getDeviceId(),
-          userAgent: navigator.userAgent,
         },
       });
 

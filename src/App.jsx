@@ -1,8 +1,11 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import IntroVideo from './components/IntroVideo.jsx';
 import LoadingScreen from './components/LoadingScreen.jsx';
 import OfflineBanner from './components/OfflineBanner.jsx';
+import DashboardSidebar from './components/DashboardSidebar.jsx';
+import { PlayerShellState } from './player/PlayerShellState.jsx';
+import { createPlayerExitRequest } from './player/playerShellModel.js';
 import LoginPage from './pages/LoginPage.jsx';
 import HomeDashboard from './pages/HomeDashboard.jsx';
 
@@ -11,9 +14,8 @@ import HomeDashboard from './pages/HomeDashboard.jsx';
 const PlayerPage = lazy(() => import('./pages/PlayerPage.jsx'));
 import { useAuth } from './auth/AuthProvider.jsx';
 import { useUserData } from './hooks/useUserData.js';
-import { prepareStartupExperience } from './services/startupPreloadService.js';
 import { applyNexoraTheme, getStoredNexoraTheme, normalizeNexoraTheme, saveStoredNexoraTheme } from './services/themeService.js';
-import { getHistoryKey, isParentalRestrictedContent, verifyParentalPin } from './services/userDataService.js';
+import { getFavoriteKey, getHistoryKey, isParentalRestrictedContent, verifyParentalPin } from './services/userDataService.js';
 import { syncDevPremiumBypassToMain } from './services/isDevPremiumBypass.js';
 
 const DEV_PREMIUM_STORAGE_KEY = 'nexora:dev-premium-bypass';
@@ -27,13 +29,20 @@ const PLAYER_OVERLAY_TRANSITION = {
 export default function App() {
   const { user, loading: authLoading } = useAuth();
   const userData = useUserData();
-  const preloadStartedRef = useRef(false);
+  const historyRef = useRef(userData.history);
+  historyRef.current = userData.history;
+  const dashboardUserDataRef = useRef(userData);
+  const publishedCatalogKeyRef = useRef(null);
+  const [dashboardCatalogGeneration, setDashboardCatalogGeneration] = useState(0);
+  const [, requestCatalogCleanupCommit] = useState(0);
   const [, setDevPremiumRerender] = useState(false);
   const [introDone, setIntroDone] = useState(false);
   const [showLoadingScreen, setShowLoadingScreen] = useState(false);
   const [activeView, setActiveView] = useState('home');
   const [activeMedia, setActiveMedia] = useState(null);
-  const [dashboardSection, setDashboardSection] = useState('movie');
+  const [dashboardSection, setDashboardSection] = useState('home');
+  const [playerExitRequest, setPlayerExitRequest] = useState(null);
+  const playerExitSequenceRef = useRef(0);
   const [nexoraTheme, setNexoraTheme] = useState(() => getStoredNexoraTheme());
   const [parentalPrompt, setParentalPrompt] = useState(null);
   const [parentalPin, setParentalPin] = useState('');
@@ -82,7 +91,11 @@ export default function App() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    localStorage.setItem(DEV_PREMIUM_STORAGE_KEY, 'true');
+    if (import.meta.env.DEV) {
+      localStorage.setItem(DEV_PREMIUM_STORAGE_KEY, 'true');
+    } else {
+      localStorage.removeItem(DEV_PREMIUM_STORAGE_KEY);
+    }
     syncDevPremiumBypassToMain();
     const handleDevPremiumChanged = () => setDevPremiumRerender((value) => !value);
     window.addEventListener('nexora-dev-premium-changed', handleDevPremiumChanged);
@@ -100,49 +113,48 @@ export default function App() {
     saveStoredNexoraTheme(savedTheme);
   }, [userData.loading, userData.settings?.nexoraTheme]);
 
-  // Best-effort artwork preloading for the first dashboard rows. Purely a
-  // background optimization now — nothing waits on it, and nothing displays
-  // its progress, so a slow or failed preload can never block the app.
-  useEffect(() => {
-    if (preloadStartedRef.current || authLoading || userData.loading || !user) return;
-    preloadStartedRef.current = true;
-    prepareStartupExperience({ userData }).catch(() => {});
-  }, [authLoading, user, userData]);
-
-  function changeNexoraTheme(theme) {
+  const changeNexoraTheme = useCallback((theme) => {
     const nextTheme = saveStoredNexoraTheme(theme);
     applyNexoraTheme(nextTheme);
     setNexoraTheme(nextTheme);
     userData.updateSettings({ nexoraTheme: nextTheme });
-  }
+  }, [userData.updateSettings]);
 
-  function preparePlayableMedia(item) {
+  const preparePlayableMedia = useCallback((item) => {
     const historyKey = getHistoryKey(item);
-    const savedProgress = userData.history.find((entry) => (
+    const savedProgress = historyRef.current.find((entry) => (
       (historyKey && getHistoryKey(entry) === historyKey) ||
       entry.id === item.id
     ));
     return {
       ...item,
       historyKey,
-      resumeTime: item.resumeTime ?? savedProgress?.progressSeconds ?? item.progressSeconds ?? 0,
+      resumeTime: savedProgress?.completed
+        ? 0
+        : (savedProgress?.progressSeconds ?? item.resumeTime ?? item.progressSeconds ?? 0),
     };
-  }
+  }, []);
 
-  function startPlayback(item) {
+  const startPlayback = useCallback((item) => {
     console.info('PLAYER_ROUTE_ENTERED', {
       mediaType: item?.type || 'unknown',
       title: item?.seriesTitle || item?.title || 'Nexora',
       streamId: item?.streamId || item?.metadata?.xtreamEpisodeId || item?.metadata?.xtreamId || '',
     });
-    if (item.type === 'live') setDashboardSection('live');
-    if (item.type === 'movie') setDashboardSection('movie');
-    if (item.type === 'series') setDashboardSection('series');
+    if (item._watchlistReturnSection) {
+      setDashboardSection(item._watchlistReturnSection);
+    } else if (item.type === 'live') {
+      setDashboardSection('live');
+    } else if (item.type === 'movie') {
+      setDashboardSection('movie');
+    } else if (item.type === 'series') {
+      setDashboardSection('series');
+    }
     setActiveMedia(preparePlayableMedia(item));
     setActiveView('player');
-  }
+  }, [preparePlayableMedia]);
 
-  function openPlayer(item) {
+  const openPlayer = useCallback((item) => {
     if (isParentalRestrictedContent(item, userData.settings)) {
       setParentalPrompt({ item });
       setParentalPin('');
@@ -150,7 +162,7 @@ export default function App() {
       return;
     }
     startPlayback(item);
-  }
+  }, [startPlayback, userData.settings]);
 
   async function submitParentalPin(event) {
     event.preventDefault();
@@ -166,14 +178,48 @@ export default function App() {
     if (item) startPlayback(item);
   }
 
-  function switchPlayerMedia(item) {
+  const switchPlayerMedia = useCallback((item) => {
     setActiveMedia(preparePlayableMedia(item));
-  }
+  }, [preparePlayableMedia]);
 
-  function closePlayer() {
+  const completePlayerExit = useCallback((destination = null) => {
     setActiveMedia(null);
     setActiveView('home');
-  }
+    setPlayerExitRequest(null);
+    if (destination) setDashboardSection(destination);
+  }, []);
+
+  const requestPlayerExit = useCallback((destination) => {
+    playerExitSequenceRef.current += 1;
+    const request = createPlayerExitRequest(playerExitSequenceRef.current, destination);
+    if (request) setPlayerExitRequest(request);
+  }, []);
+
+  const changeDashboardSection = useCallback((section) => {
+    startTransition(() => {
+      setDashboardSection(section);
+    });
+  }, []);
+
+  const handleCatalogGenerationReady = useCallback((catalogKey) => {
+    if (!catalogKey || publishedCatalogKeyRef.current === catalogKey) return;
+    if (publishedCatalogKeyRef.current) {
+      setDashboardCatalogGeneration((generation) => generation + 1);
+      // The keyed handoff deletes the old dashboard fiber tree. A follow-up
+      // parent commit clears React's deletion list; without it, exactly one
+      // superseded catalog generation (and its Search text cache values) can
+      // remain reachable until some unrelated App-level update occurs.
+      window.requestAnimationFrame(() => {
+        requestCatalogCleanupCommit((sequence) => sequence + 1);
+      });
+    }
+    publishedCatalogKeyRef.current = catalogKey;
+  }, []);
+
+  // Retain the grouped catalog and its workers while playback is open. Freeze
+  // its props while hidden so progress autosaves cannot rerender the dashboard.
+  if (activeView !== 'player') dashboardUserDataRef.current = userData;
+  const dashboardUserData = activeView === 'player' ? dashboardUserDataRef.current : userData;
 
   return (
     <>
@@ -186,29 +232,50 @@ export default function App() {
 
       {appReady && user ? (
         <div className="app-ready-shell">
-          <HomeDashboard
-            user={user}
-            userData={userData}
-            nexoraTheme={nexoraTheme}
-            activeSection={dashboardSection}
-            onThemeChange={changeNexoraTheme}
-            onSectionChange={setDashboardSection}
-            onPlay={openPlayer}
-          />
+          <div
+            className={`dashboard-route-layer${activeView === 'player' ? ' is-player-cache' : ''}`}
+            aria-hidden={activeView === 'player' ? true : undefined}
+            inert={activeView === 'player' ? true : undefined}
+          >
+            <HomeDashboard
+              key={dashboardCatalogGeneration}
+              user={user}
+              userData={dashboardUserData}
+              nexoraTheme={nexoraTheme}
+              activeSection={dashboardSection}
+              onThemeChange={changeNexoraTheme}
+              onSectionChange={changeDashboardSection}
+              onPlay={openPlayer}
+              onCatalogGenerationReady={handleCatalogGenerationReady}
+            />
+          </div>
           <AnimatePresence>
             {activeView === 'player' && activeMedia ? (
               <motion.div key="player" className="player-route-layer" {...PLAYER_OVERLAY_TRANSITION}>
-                <Suspense fallback={null}>
-                  <PlayerPage
-                    media={activeMedia}
-                    settings={userData.settings}
-                    onBack={closePlayer}
-                    onProgress={userData.saveProgress}
-                    onChangeMedia={switchPlayerMedia}
-                    onUpdateSettings={userData.updateSettings}
-                    onDownloadComplete={userData.addDownloadRecord}
-                  />
-                </Suspense>
+                <DashboardSidebar
+                  className="player-windowed-sidebar"
+                  activeSection={playerExitRequest?.destination || dashboardSection}
+                  onSelectSection={requestPlayerExit}
+                  showCounts={false}
+                  showPremium={false}
+                />
+                <section className="player-windowed-content" aria-label="Nexora Player" aria-busy={Boolean(playerExitRequest)}>
+                  <Suspense fallback={<PlayerShellState kind="loading" />}>
+                    <PlayerPage
+                      user={user}
+                      media={activeMedia}
+                      settings={userData.settings}
+                      isFavorite={userData.favorites.some((item) => getFavoriteKey(item) === getFavoriteKey(activeMedia))}
+                      exitRequest={playerExitRequest}
+                      onBack={completePlayerExit}
+                      onProgress={userData.saveProgress}
+                      onChangeMedia={switchPlayerMedia}
+                      onUpdateSettings={userData.updateSettings}
+                      onDownloadComplete={userData.addDownloadRecord}
+                      onToggleFavorite={userData.toggleFavoriteItem}
+                    />
+                  </Suspense>
+                </section>
               </motion.div>
             ) : null}
           </AnimatePresence>

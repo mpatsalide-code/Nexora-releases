@@ -1,8 +1,23 @@
 import { motion } from 'framer-motion';
-import { Database, FileText, KeyRound, Link, RefreshCw, Satellite, Trash2, UploadCloud } from 'lucide-react';
-import { useState } from 'react';
-import { fetchM3uPlaylist, importM3uText } from '../services/playlistService.js';
+import {
+  CircleAlert,
+  CircleCheck,
+  Database,
+  FileText,
+  Film,
+  KeyRound,
+  Link,
+  MonitorPlay,
+  Radio,
+  RefreshCw,
+  Satellite,
+  Trash2,
+  UploadCloud,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { fetchM3uPlaylist, getPlaylistSourceSummary, importM3uText } from '../services/playlistService.js';
 import { describeXtreamImportWarning, extractXtreamCredentialsFromUrl, fetchXtreamPlaylist, testXtreamConnection } from '../services/xtreamService.js';
+import AnimatedPlaylistUpload from './AnimatedPlaylistUpload.jsx';
 
 const IMPORT_TABS = [
   { id: 'url', label: 'URL', Icon: Link },
@@ -79,7 +94,13 @@ function readFileAsText(file) {
   });
 }
 
-export default function SourceManager({ playlists, onImportPlaylist, onReloadPlaylist, onRemovePlaylist }) {
+export default function SourceManager({
+  playlists = [],
+  onImportPlaylist,
+  onReloadPlaylist,
+  onRemovePlaylist,
+  variant = 'standalone',
+}) {
   const [activeTab, setActiveTab] = useState('url');
   const [m3uUrl, setM3uUrl] = useState('');
   const [textName, setTextName] = useState('Pasted M3U');
@@ -135,7 +156,7 @@ export default function SourceManager({ playlists, onImportPlaylist, onReloadPla
         onImportPlaylist({
           name: playlistName,
           sourceType: 'xtream',
-          sourceUrl: normalizedUrl,
+          sourceUrl: xtreamCredentials.serverUrl,
           xtream: xtreamImport,
           autoUpdate: false,
           itemCount: items.length,
@@ -194,11 +215,7 @@ export default function SourceManager({ playlists, onImportPlaylist, onReloadPla
     }
   }
 
-  async function importFile(event) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-
+  async function importFile(file) {
     setBusyMode('file');
     setStatus(`Reading ${file.name}...`);
     try {
@@ -214,8 +231,10 @@ export default function SourceManager({ playlists, onImportPlaylist, onReloadPla
         items,
       });
       setStatus(`Imported ${items.length} entries from ${file.name}.`);
+      return { count: items.length, name: playlistName };
     } catch (error) {
       setStatus(error.message);
+      throw error;
     } finally {
       setBusyMode('');
     }
@@ -281,188 +300,267 @@ export default function SourceManager({ playlists, onImportPlaylist, onReloadPla
     }
   }
 
+  async function removePlaylist(playlist) {
+    const result = await window.nexora?.confirmDialog?.({
+      title: 'Remove Source',
+      message: `Remove "${playlist.name}" from Nexora on this device?`,
+      detail: 'Watchlist, watch history, saved progress, downloads, and settings will be kept. Items from this source may not resolve again unless the source is reimported.',
+      confirmLabel: 'Remove Source',
+      cancelLabel: 'Cancel',
+    });
+    if (!result?.confirmed) return;
+    onRemovePlaylist?.(playlist.id);
+    setStatus(`Removed ${playlist.name}. Your Watchlist, history, progress, downloads, and settings were kept.`);
+  }
+
   const busy = Boolean(busyMode);
+  const sourceSummaries = useMemo(
+    () => new Map(playlists.map((playlist) => [playlist.id, getPlaylistSourceSummary(playlist)])),
+    [playlists],
+  );
+  const connectedItemCount = useMemo(
+    () => playlists.reduce((total, playlist) => total + (sourceSummaries.get(playlist.id)?.counts.total || 0), 0),
+    [playlists, sourceSummaries],
+  );
 
   return (
     <motion.section
-      className="source-manager"
+      className={`source-manager${variant === 'settings' ? ' settings-source-manager' : ''}`}
       initial={{ opacity: 0, y: 18 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: 0.16, duration: 0.36 }}
     >
-      <header>
+      <header className="source-manager-header">
         <div>
-          <span className="eyebrow"><Database size={15} /> Sources</span>
-          <h2>Playlists and providers</h2>
+          <span className="eyebrow"><Database size={15} /> Library sources</span>
+          <h2>Sources &amp; Playlists</h2>
+          <p>Connect M3U playlists or Xtream providers. Xtream credentials continue through Nexora&apos;s secure desktop storage.</p>
         </div>
-        <div className="source-count">
+        <div className="source-count" aria-label={`${playlists.length} connected sources`}>
           <Satellite size={16} />
-          {playlists.length} connected
+          <span><strong>{playlists.length}</strong> connected</span>
+          <small>{connectedItemCount.toLocaleString()} catalog items</small>
         </div>
       </header>
 
-      <div className="source-tabs" role="tablist" aria-label="Source type">
-        {IMPORT_TABS.map(({ id, label, Icon }) => (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === id}
-            className={activeTab === id ? 'active' : ''}
-            key={id}
-            onClick={() => setActiveTab(id)}
-          >
-            <Icon size={16} />
-            {label}
-          </button>
-        ))}
+      <div className="playlist-manager" aria-label="Connected sources">
+        {playlists.length ? (
+          playlists.map((playlist) => {
+            const summary = sourceSummaries.get(playlist.id);
+            const connectionAttention = summary?.connection.state === 'attention';
+            return (
+              <article className="playlist-manager-item" key={playlist.id}>
+                <div className="playlist-source-main">
+                  <span className={`playlist-source-icon is-${summary?.connection.state || 'empty'}`} aria-hidden="true">
+                    {connectionAttention ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
+                  </span>
+                  <div className="playlist-source-copy">
+                    <div className="playlist-source-title">
+                      <strong>{playlist.name}</strong>
+                      <span>{getPlaylistTypeLabel(playlist)}</span>
+                    </div>
+                    <small className={`playlist-connection-status is-${summary?.connection.state || 'empty'}`}>
+                      {summary?.connection.label || 'No catalog loaded'}
+                    </small>
+                    {playlist.sourceType === 'xtream' && getXtreamAccountSummary(playlist) ? (
+                      <small>{getXtreamAccountSummary(playlist)}</small>
+                    ) : null}
+                    {formatSyncedAgo(playlist.updatedAt) ? (
+                      <small className="playlist-synced-label">{formatSyncedAgo(playlist.updatedAt)}</small>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="playlist-source-metrics" aria-label={`${playlist.name} catalog counts`}>
+                  <span><Radio size={14} /> <strong>{summary?.counts.live.toLocaleString() || '0'}</strong> Live</span>
+                  <span><Film size={14} /> <strong>{summary?.counts.movie.toLocaleString() || '0'}</strong> Movies</span>
+                  <span><MonitorPlay size={14} /> <strong>{summary?.counts.series.toLocaleString() || '0'}</strong> Series</span>
+                </div>
+
+                <div className={`playlist-epg-status is-${summary?.epg.state || 'unavailable'}`}>
+                  <span>EPG</span>
+                  <div>
+                    <strong>{summary?.epg.label || 'No EPG data detected'}</strong>
+                    <small>{summary?.epg.detail || 'Live playback remains available without programme information.'}</small>
+                  </div>
+                </div>
+
+                <div className="playlist-actions">
+                  <button
+                    type="button"
+                    className="settings-source-secondary compact-action"
+                    disabled={reloadingId === playlist.id || !summary?.refreshable}
+                    onClick={() => reloadPlaylist(playlist)}
+                  >
+                    <RefreshCw size={16} />
+                    {reloadingId === playlist.id ? 'Refreshing…' : 'Refresh'}
+                  </button>
+                  <button type="button" className="settings-source-danger compact-action" onClick={() => removePlaylist(playlist)}>
+                    <Trash2 size={16} />
+                    Remove
+                  </button>
+                </div>
+              </article>
+            );
+          })
+        ) : (
+          <div className="playlist-empty">
+            <Database size={22} aria-hidden="true" />
+            <div>
+              <strong>No sources connected</strong>
+              <span>Add an M3U URL, local playlist file, pasted M3U text, or Xtream provider below.</span>
+            </div>
+          </div>
+        )}
       </div>
 
-      <div className="source-grid">
-        {activeTab === 'url' ? (
-          <form onSubmit={importM3u} className="source-form">
-            <label>M3U playlist URL</label>
-            <div className="source-inline">
-              <input
-                value={m3uUrl}
-                onChange={(event) => setM3uUrl(event.target.value)}
-                placeholder="https://provider.example/playlist.m3u"
-                type="text"
-                inputMode="url"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck="false"
-                autoComplete="off"
-                required
-              />
-              <button type="submit" className="tool-button" disabled={busy}>
-                <UploadCloud size={17} />
-                {busyMode === 'url' ? 'Loading...' : 'Import'}
-              </button>
-            </div>
-          </form>
-        ) : null}
-
-        {activeTab === 'file' ? (
-          <div className="source-file-grid">
-            <form onSubmit={importText} className="source-form">
-              <label>Playlist name</label>
-              <input value={textName} onChange={(event) => setTextName(event.target.value)} type="text" />
-              <label>M3U text</label>
-              <textarea
-                value={m3uText}
-                onChange={(event) => setM3uText(event.target.value)}
-                placeholder="#EXTM3U"
-                spellCheck="false"
-              />
-              <button type="submit" className="tool-button" disabled={busy}>
-                <UploadCloud size={17} />
-                {busyMode === 'text' ? 'Parsing...' : 'Import Text'}
-              </button>
-            </form>
-
-            <form className="source-form">
-              <label>M3U file</label>
-              <input
-                className="file-input"
-                type="file"
-                accept=".m3u,.m3u8,.txt,audio/x-mpegurl,audio/mpegurl"
-                onChange={importFile}
-                disabled={busy}
-              />
-            </form>
+      <section className="source-import-region" aria-labelledby="source-import-heading">
+        <header>
+          <div>
+            <span className="eyebrow">Add source</span>
+            <h3 id="source-import-heading">Import a playlist or provider</h3>
           </div>
-        ) : null}
+          <small>Provider credentials are never shown after import.</small>
+        </header>
 
-        {activeTab === 'xtream' ? (
-          <form onSubmit={importXtream} className="source-form">
-            <div className="source-two-column">
-              <div>
-                <label>Provider name</label>
-                <input value={xtream.name} onChange={(event) => updateXtreamField('name', event.target.value)} type="text" />
-              </div>
-              <div>
-                <label>Server URL</label>
+        <div className="source-tabs" role="tablist" aria-label="Source type">
+          {IMPORT_TABS.map(({ id, label, Icon }) => (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === id}
+              className={activeTab === id ? 'active' : ''}
+              key={id}
+              onClick={() => setActiveTab(id)}
+            >
+              <Icon size={16} />
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="source-grid">
+          {activeTab === 'url' ? (
+            <form onSubmit={importM3u} className="source-form">
+              <label htmlFor="settings-source-m3u-url">M3U playlist URL</label>
+              <div className="source-inline">
                 <input
-                  value={xtream.serverUrl}
-                  onChange={(event) => updateXtreamField('serverUrl', event.target.value)}
-                  placeholder="http://provider.example:8080"
+                  id="settings-source-m3u-url"
+                  value={m3uUrl}
+                  onChange={(event) => setM3uUrl(event.target.value)}
+                  placeholder="https://provider.example/playlist.m3u"
                   type="text"
                   inputMode="url"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck="false"
+                  autoComplete="off"
                   required
                 />
-              </div>
-              <div>
-                <label>Username</label>
-                <input value={xtream.username} onChange={(event) => updateXtreamField('username', event.target.value)} type="text" required />
-              </div>
-              <div>
-                <label>Password</label>
-                <input value={xtream.password} onChange={(event) => updateXtreamField('password', event.target.value)} type="password" required />
-              </div>
-              <div>
-                <label>Live format</label>
-                <select value={xtream.streamFormat} onChange={(event) => updateXtreamField('streamFormat', event.target.value)}>
-                  <option value="ts">TS</option>
-                  <option value="m3u8">M3U8</option>
-                </select>
-              </div>
-            </div>
-            <div className="source-actions-row">
-              <button type="button" className="ghost-button" onClick={testXtream} disabled={busy}>
-                <Satellite size={17} />
-                {busyMode === 'xtream-test' ? 'Testing...' : 'Test'}
-              </button>
-              <button type="submit" className="tool-button" disabled={busy}>
-                <UploadCloud size={17} />
-                {busyMode === 'xtream' ? 'Loading...' : 'Import Xtream'}
-              </button>
-            </div>
-          </form>
-        ) : null}
-      </div>
-
-      {status ? <p className="source-status">{status}</p> : null}
-
-      <div className="playlist-manager">
-        {playlists.length ? (
-          playlists.map((playlist) => (
-            <div className="playlist-manager-item" key={playlist.id}>
-              <div>
-                <strong>{playlist.name}</strong>
-                <span>{getPlaylistTypeLabel(playlist)} · {playlist.itemCount || playlist.items?.length || 0} items</span>
-                {playlist.sourceType === 'xtream' && getXtreamAccountSummary(playlist) ? (
-                  <small>{getXtreamAccountSummary(playlist)}</small>
-                ) : null}
-                {formatSyncedAgo(playlist.updatedAt) ? (
-                  <small className="playlist-synced-label">{formatSyncedAgo(playlist.updatedAt)}</small>
-                ) : null}
-              </div>
-              <div className="playlist-actions">
-                <button
-                  type="button"
-                  className="tool-button compact-action"
-                  disabled={reloadingId === playlist.id || (!playlist.sourceUrl && playlist.sourceType !== 'xtream')}
-                  onClick={() => reloadPlaylist(playlist)}
-                >
-                  <RefreshCw size={16} />
-                  {reloadingId === playlist.id ? 'Reloading...' : 'Reload'}
-                </button>
-                <button type="button" className="danger-button compact-action" onClick={() => onRemovePlaylist(playlist.id)}>
-                  <Trash2 size={16} />
-                  Remove
+                <button type="submit" className="settings-primary-button" disabled={busy}>
+                  <UploadCloud size={17} />
+                  {busyMode === 'url' ? 'Loading…' : 'Import URL'}
                 </button>
               </div>
+              <small className="source-form-help">Xtream-style URLs with username and password parameters are detected automatically and stored through the credential vault.</small>
+            </form>
+          ) : null}
+
+          {activeTab === 'file' ? (
+            <div className="source-file-grid">
+              <form onSubmit={importText} className="source-form">
+                <label htmlFor="settings-source-text-name">Playlist name</label>
+                <input id="settings-source-text-name" value={textName} onChange={(event) => setTextName(event.target.value)} type="text" />
+                <label htmlFor="settings-source-m3u-text">M3U text</label>
+                <textarea
+                  id="settings-source-m3u-text"
+                  value={m3uText}
+                  onChange={(event) => setM3uText(event.target.value)}
+                  placeholder="#EXTM3U"
+                  spellCheck="false"
+                />
+                <button type="submit" className="settings-primary-button" disabled={busy}>
+                  <UploadCloud size={17} />
+                  {busyMode === 'text' ? 'Parsing…' : 'Import Text'}
+                </button>
+              </form>
+
+              <AnimatedPlaylistUpload onImport={importFile} disabled={busy && busyMode !== 'file'} />
             </div>
-          ))
-        ) : (
-          <div className="playlist-empty">
-            No playlists imported yet. Add an M3U URL, M3U file, or Xtream provider.
-          </div>
-        )}
-      </div>
+          ) : null}
+
+          {activeTab === 'xtream' ? (
+            <form onSubmit={importXtream} className="source-form">
+              <div className="source-two-column">
+                <div>
+                  <label htmlFor="settings-source-xtream-name">Provider name</label>
+                  <input id="settings-source-xtream-name" value={xtream.name} onChange={(event) => updateXtreamField('name', event.target.value)} type="text" />
+                </div>
+                <div>
+                  <label htmlFor="settings-source-xtream-url">Server URL</label>
+                  <input
+                    id="settings-source-xtream-url"
+                    value={xtream.serverUrl}
+                    onChange={(event) => updateXtreamField('serverUrl', event.target.value)}
+                    placeholder="http://provider.example:8080"
+                    type="text"
+                    inputMode="url"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck="false"
+                    autoComplete="off"
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="settings-source-xtream-username">Username</label>
+                  <input
+                    id="settings-source-xtream-username"
+                    value={xtream.username}
+                    onChange={(event) => updateXtreamField('username', event.target.value)}
+                    type="text"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck="false"
+                    autoComplete="off"
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="settings-source-xtream-password">Password</label>
+                  <input
+                    id="settings-source-xtream-password"
+                    value={xtream.password}
+                    onChange={(event) => updateXtreamField('password', event.target.value)}
+                    type="password"
+                    autoComplete="new-password"
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="settings-source-xtream-format">Live format</label>
+                  <select id="settings-source-xtream-format" value={xtream.streamFormat} onChange={(event) => updateXtreamField('streamFormat', event.target.value)}>
+                    <option value="ts">TS</option>
+                    <option value="m3u8">M3U8</option>
+                  </select>
+                </div>
+              </div>
+              <div className="source-actions-row">
+                <button type="button" className="settings-source-secondary" onClick={testXtream} disabled={busy}>
+                  <Satellite size={17} />
+                  {busyMode === 'xtream-test' ? 'Testing…' : 'Test connection'}
+                </button>
+                <button type="submit" className="settings-primary-button" disabled={busy}>
+                  <UploadCloud size={17} />
+                  {busyMode === 'xtream' ? 'Loading…' : 'Import Xtream'}
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </div>
+
+        {status ? <p className="source-status" role="status">{status}</p> : null}
+      </section>
     </motion.section>
   );
 }

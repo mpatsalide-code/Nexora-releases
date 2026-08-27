@@ -1,4 +1,5 @@
 import { getProxyUrl, parseM3uPlaylist } from './playlistService.js';
+import { normalizeEpgTimestamp, readFreshEpgCacheEntry } from './epgService.js';
 
 const XTREAM_REQUEST_TIMEOUT_MS = 45000;
 const XTREAM_EPG_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -435,6 +436,31 @@ function buildSeriesEpisodeUrl(credentials, episodeId, extension = 'mp4') {
   return `${credentials.serverUrl}/series/${credentials.username}/${credentials.password}/${episodeId}.${extension || 'mp4'}`;
 }
 
+function getProviderEpisodeTitle(rawTitle, seasonNumber, episodeNumber) {
+  const title = cleanTitle(rawTitle);
+  const match = title.match(/(?:^|[\s._-])s\d{1,2}\s*e\d{1,3}(?:[\s._-]+(?<episodeTitle>.*))?$/i);
+  const parsedRawTitle = String(match?.groups?.episodeTitle || '').trim();
+  const parsedTitle = parsedRawTitle ? cleanTitle(parsedRawTitle) : '';
+  if (parsedTitle && !/^s\d{1,2}e\d{1,3}$/i.test(parsedTitle)) return parsedTitle;
+  return Number.isInteger(episodeNumber) ? `Episode ${episodeNumber}` : title;
+}
+
+function getProviderEpisodePosition(episode) {
+  const seasonValue = episode.season ?? episode.season_number ?? episode.seasonNumber;
+  const episodeValue = episode.episode_num ?? episode.episodeNumber;
+  const title = cleanTitle(episode.title || '');
+  const titleMatch = title.match(/(?:^|[\s._-])s(?<season>\d{1,2})\s*e(?<episode>\d{1,3})(?:$|[\s._-])/i);
+  const toNumber = (value, allowZero = false) => {
+    const number = Number(value);
+    return Number.isInteger(number) && number >= 0 && (allowZero || number > 0) ? number : null;
+  };
+
+  return {
+    seasonNumber: toNumber(seasonValue, true) ?? toNumber(titleMatch?.groups?.season, true),
+    episodeNumber: toNumber(episodeValue, true) ?? toNumber(titleMatch?.groups?.episode, true),
+  };
+}
+
 function decodeBase64Unicode(value) {
   const rawValue = String(value || '');
   if (!rawValue) return '';
@@ -456,7 +482,7 @@ function parseUnixTimestamp(value) {
 function normalizeEpgDate(value) {
   const rawValue = String(value || '').trim();
   if (!rawValue) return '';
-  const parsed = Date.parse(rawValue.replace(' ', 'T'));
+  const parsed = normalizeEpgTimestamp(rawValue);
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : rawValue;
 }
 
@@ -616,6 +642,7 @@ function mapSeriesItem(series, context) {
         item: series,
         category,
       }),
+      providerSeriesId: String(series.series_id ?? ''),
       plot: series.plot || '',
       cast,
       actors: cast,
@@ -841,10 +868,9 @@ export async function fetchXtreamSeriesEpisodes(series) {
   const seriesArtwork = getArtwork(detailsInfo.cover, series.coverUrl, series.posterUrl, series.logoUrl);
   const seriesCast = getXtreamCast(details, series);
 
-  return flattenSeriesEpisodes(details).map((episode, index) => {
-    const seasonNumber = Number(episode.season || episode.season_number || episode.seasonNumber || 1) || 1;
-    const episodeNumber = Number(episode.episode_num || episode.episodeNumber || index + 1) || index + 1;
-    const episodeTitle = cleanTitle(episode.title || `Episode ${episodeNumber}`);
+  return flattenSeriesEpisodes(details).map((episode) => {
+    const { seasonNumber, episodeNumber } = getProviderEpisodePosition(episode);
+    const episodeTitle = getProviderEpisodeTitle(episode.title, seasonNumber, episodeNumber);
     const extension = episode.container_extension || episode.containerExtension || 'mp4';
     const artwork = getArtwork(episode.info?.movie_image, episode.info?.cover, episode.cover, seriesArtwork);
     const episodeCast = normalizeCastList(
@@ -863,8 +889,12 @@ export async function fetchXtreamSeriesEpisodes(series) {
 
     return {
       id: `xtream-${slugify(seriesTitle)}-${seriesXtreamId}-episode-${episode.id}`,
-      title: `${seriesTitle} S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}`,
-      subtitle: `Season ${seasonNumber}, Episode ${episodeNumber}`,
+      title: Number.isInteger(seasonNumber) && Number.isInteger(episodeNumber)
+        ? `${seriesTitle} S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}`
+        : `${seriesTitle} - ${episodeTitle}`,
+      subtitle: Number.isInteger(seasonNumber) && Number.isInteger(episodeNumber)
+        ? `Season ${seasonNumber}, Episode ${episodeNumber}`
+        : 'Episode metadata unavailable',
       type: 'series',
       category: 'Series',
       seriesId,
@@ -885,7 +915,11 @@ export async function fetchXtreamSeriesEpisodes(series) {
       metadata: {
         ...(series.metadata || {}),
         xtreamType: 'seriesEpisode',
+        xtreamSeriesId: String(seriesXtreamId),
+        providerSeriesId: String(seriesXtreamId),
         xtreamEpisodeId: episode.id,
+        providerEpisodeId: String(episode.id ?? ''),
+        providerEpisodeTitle: episodeTitle,
         extension,
         cast: episodeCast,
         actors: episodeCast,
@@ -1024,10 +1058,8 @@ export async function fetchXtreamEpg(media, limit = 8) {
 
   const credentials = normalizeXtreamCredentials(xtream);
   const cacheKey = getXtreamRequestKey(credentials, 'epg', { stream_id: streamId, limit });
-  const cached = epgCache.get(cacheKey);
-  if (cached && Date.now() - cached.createdAt < XTREAM_EPG_CACHE_TTL_MS) {
-    return cached.items;
-  }
+  const cachedItems = readFreshEpgCacheEntry(epgCache, cacheKey, Date.now(), XTREAM_EPG_CACHE_TTL_MS);
+  if (cachedItems) return cachedItems;
 
   const params = {
     stream_id: streamId,

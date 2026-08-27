@@ -1,5 +1,6 @@
-import { Component, useEffect } from 'react';
+import { Component, memo, useEffect } from 'react';
 import HlsPlayer from '../player/HlsPlayer.jsx';
+import { PlayerShellState } from '../player/PlayerShellState.jsx';
 
 class PlayerErrorBoundary extends Component {
   constructor(props) {
@@ -35,21 +36,10 @@ class PlayerErrorBoundary extends Component {
 }
 
 function PlayerFallback({ title, message, onBack }) {
-  return (
-    <main className="player-page player-page-fallback">
-      <section className="player-fallback-card" role="alert">
-        <span className="eyebrow">Nexora Player</span>
-        <h1>{title}</h1>
-        <p>{message}</p>
-        <button type="button" className="tool-button" onClick={onBack}>
-          Back
-        </button>
-      </section>
-    </main>
-  );
+  return <PlayerShellState kind="error" title={title} message={message} onBack={onBack} />;
 }
 
-export default function PlayerPage({ media, settings, onBack, onProgress, onChangeMedia, onUpdateSettings, onDownloadComplete }) {
+function PlayerPage({ user, media, settings, isFavorite, exitRequest, onBack, onProgress, onChangeMedia, onUpdateSettings, onDownloadComplete, onToggleFavorite }) {
   useEffect(() => {
     console.info('PLAYER_ROUTE_ENTERED', {
       mediaType: media?.type || 'unknown',
@@ -75,15 +65,21 @@ export default function PlayerPage({ media, settings, onBack, onProgress, onChan
     <main className="player-page">
       <PlayerErrorBoundary onBack={onBack}>
         <HlsPlayer
+          user={user}
           media={media}
           settings={settings}
+          isFavorite={isFavorite}
+          exitRequest={exitRequest}
           onBack={onBack}
           onProgress={onProgress}
           onChangeMedia={onChangeMedia}
           onUpdateSettings={onUpdateSettings}
           onDownloadComplete={onDownloadComplete}
+          onToggleFavorite={onToggleFavorite}
         />
       </PlayerErrorBoundary>
     </main>
   );
 }
+
+export default memo(PlayerPage);

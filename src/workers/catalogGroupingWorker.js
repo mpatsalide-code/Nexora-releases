@@ -1,4 +1,11 @@
-import { groupLiveChannels, groupMovieItems, groupSeriesShows } from '../services/seriesService.js';
+import {
+  getCategoryRank,
+  getCleanCategory,
+  getLiveCategoryRank,
+  groupLiveChannels,
+  groupMovieItems,
+  groupSeriesShows,
+} from '../services/seriesService.js';
 
 // Large Xtream panels can list hundreds of thousands of streams. Grouping
 // that many items (title cleanup, slugify, version matching) is expensive
@@ -32,6 +39,59 @@ function capItems(items, type) {
   return items.slice(0, MAX_ITEMS_PER_TYPE);
 }
 
+function getDisplayTitle(item) {
+  return String(item?.displayTitle || item?.cleanTitle || item?.title || item?.name || 'Untitled');
+}
+
+function getCategoryName(item, section) {
+  if (section === 'live') {
+    return item?.metadata?.liveCategory || item?.category || 'International';
+  }
+
+  const metadata = item?.metadata || {};
+  const sourceMetadata = item?.sourceItem?.metadata || {};
+  const category = [
+    metadata.groupTitle,
+    sourceMetadata.groupTitle,
+    metadata.genre,
+    sourceMetadata.genre,
+    item?.genre,
+    item?.groupTitle,
+    item?.subtitle,
+    item?.category,
+  ].find(Boolean);
+  return getCleanCategory(category, 'Recommended');
+}
+
+function buildCategoryGroups(items, section) {
+  const groups = new Map();
+  for (const item of items) {
+    const category = getCategoryName(item, section);
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push(item);
+  }
+
+  for (const groupItems of groups.values()) {
+    groupItems.sort((left, right) => (
+      getDisplayTitle(left).localeCompare(getDisplayTitle(right), undefined, { sensitivity: 'base' })
+    ));
+  }
+
+  return Array.from(groups.entries())
+    .map(([name, groupItems]) => ({
+      id: name,
+      name,
+      count: groupItems.length,
+      items: groupItems,
+    }))
+    .sort((left, right) => (
+      (section === 'live'
+        ? getLiveCategoryRank(left.name) - getLiveCategoryRank(right.name)
+        : getCategoryRank(left.name) - getCategoryRank(right.name)) ||
+      left.name.localeCompare(right.name, undefined, { sensitivity: 'base' })
+    ));
+}
+
 self.onmessage = (event) => {
   const { requestId, importedItems } = event.data || {};
   try {
@@ -39,7 +99,12 @@ self.onmessage = (event) => {
     const liveItems = groupLiveChannels(capItems(partitioned.live, 'live'));
     const movieItems = groupMovieItems(capItems(partitioned.movies, 'movie'));
     const seriesShows = groupSeriesShows(capItems(partitioned.series, 'series'));
-    self.postMessage({ requestId, liveItems, movieItems, seriesShows });
+    const categoryGroups = {
+      live: buildCategoryGroups(liveItems, 'live'),
+      movie: buildCategoryGroups(movieItems, 'movie'),
+      series: buildCategoryGroups(seriesShows, 'series'),
+    };
+    self.postMessage({ requestId, liveItems, movieItems, seriesShows, categoryGroups });
   } catch (error) {
     self.postMessage({ requestId, error: error?.message || 'Catalog grouping failed.' });
   }

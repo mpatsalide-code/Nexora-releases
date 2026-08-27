@@ -1,7 +1,7 @@
 {
   "name": "nexora",
-  "version": "0.1.4",
-  "description": "Nexora desktop IPTV player built with Electron, Angular, Supabase, IPTVnator-style parsing, and HLS.js.",
+  "version": "0.1.10",
+  "description": "Nexora desktop media player.",
   "main": "electron/main.cjs",
   "author": "Nexora",
   "license": "MIT",
@@ -9,26 +9,48 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"vite --host localhost --port 3000 --strictPort\" \"wait-on tcp:3000 && cross-env NODE_ENV=development electron .\"",
+    "dev:playback-diagnostics": "concurrently -k \"vite --host localhost --port 3000 --strictPort\" \"wait-on tcp:3000 && cross-env NODE_ENV=development NEXORA_TRANSCODE_BENCHMARK=true electron --remote-debugging-port=9222 .\"",
+    "dev:embedded": "concurrently -k \"vite --host localhost --port 3000 --strictPort\" \"wait-on tcp:3000 && cross-env NODE_ENV=development ENABLE_LIBMPV_PROTOTYPE=true ENABLE_LIBMPV_OVERLAY_PROTOTYPE=true LIBMPV_OVERLAY_SURFACE=window electron --remote-debugging-port=9222 .\"",
     "dev:renderer": "vite --host localhost --port 3000 --strictPort",
     "start": "electron .",
     "build": "node scripts/generate-runtime-config.cjs && vite build",
+    "build:airplay": "node scripts/build-airplay-helper.cjs",
+    "build:libmpv-prototype": "node scripts/build-libmpv-prototype.cjs",
     "preview": "vite preview",
     "proxy": "node backend/proxy/proxy-server.cjs",
     "api": "node backend/api/server.cjs",
     "dist": "npm run build && electron-builder",
-    "dist:mac": "npm run build && electron-builder --mac",
-    "publish:mac": "npm run build && electron-builder --mac --publish always",
-    "dist:win": "npm run build && electron-builder --win",
+    "dist:mac": "npm run build:airplay && npm run build && electron-builder --mac",
+    "dist:mac:signed": "node scripts/verify-mac-release-env.cjs && npm run dist:mac && node scripts/verify-mac-release.cjs",
+    "dist:mac:unsigned": "npm run build:airplay && npm run build && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "verify:mac-release": "node scripts/verify-mac-release.cjs",
+    "test:security": "node --test backend/api/server.test.cjs",
+    "test:stripe": "node --test electron/stripe-portal.test.cjs src/auth/sessionToken.test.js src/services/premiumPlanLabels.test.js src/services/subscriptionStatus.test.js supabase/functions/stripe-contract.test.cjs",
+    "test:playback": "node --test electron/transcode-manager.test.cjs electron/chromecast-client.test.cjs electron/libmpv-prototype-manager.test.cjs electron/libmpv-overlay-manager.test.cjs",
+    "test:player": "node --test src/player/playerUiModel.test.js src/player/playbackController.test.js src/player/transcodeSeekIntent.test.js src/player/playerExitContract.test.js src/player/playerShellModel.test.js",
+    "test:credentials": "node --test electron/credential-vault.test.cjs",
+    "test:diagnostics": "node --test electron/diagnostic-redaction.test.cjs",
+    "test:sources": "node --test src/services/sourceManagement.test.js",
+    "publish:mac": "npm run build:airplay && npm run build && electron-builder --mac --publish always",
+    "dist:win": "npm run dist:win:x64",
+    "dist:win:x64": "npm run build && electron-builder --win --x64 && node scripts/verify-win-release.cjs x64",
+    "dist:win:signed": "npm run build && electron-builder --config electron-builder.windows-signed.cjs --win --x64 && node scripts/verify-win-release.cjs x64 --signed",
+    "dist:win:arm64": "npm run build && electron-builder --win --arm64 && node scripts/verify-win-release.cjs arm64",
+    "publish:win": "npm run build && electron-builder --win --x64 --publish always && node scripts/verify-win-release.cjs x64",
+    "verify:win-release": "node scripts/verify-win-release.cjs x64",
     "lint": "eslint . --ext .js,.jsx,.cjs"
   },
   "dependencies": {
     "@stripe/stripe-js": "^9.8.0",
     "@supabase/supabase-js": "^2.49.1",
+    "@tanstack/react-virtual": "^3.14.9",
     "bonjour-service": "^1.4.2",
-    "chromecast-api": "^0.4.2",
+    "castv2-client": "^1.2.0",
     "dashjs": "^5.1.1",
     "dotenv": "^17.4.2",
     "electron-updater": "^6.8.3",
+    "ffmpeg-static": "^5.3.0",
+    "flexsearch": "^0.8.212",
     "framer-motion": "^12.4.7",
     "hls.js": "^1.5.20",
     "iptv-playlist-parser": "github:4gray/iptv-playlist-parser",
@@ -54,7 +76,7 @@
     "concurrently": "^9.1.2",
     "cross-env": "^7.0.3",
     "electron": "^34.2.0",
-    "electron-builder": "^25.1.8",
+    "electron-builder": "^26.15.3",
     "eslint": "^9.20.1",
     "eslint-plugin-react": "^7.37.4",
     "postcss": "^8.5.3",
@@ -64,6 +86,10 @@
     "vite": "^6.1.0",
     "wait-on": "^8.0.2",
     "zone.js": "^0.16.2"
+  },
+  "overrides": {
+    "protobufjs": "7.6.5",
+    "xml2js": "0.6.2"
   },
   "build": {
     "appId": "com.nexora.desktop",
@@ -84,22 +110,41 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "backend/**/*",
-      "database/**/*",
-      "package.json"
+      "!dist/libmpv-overlay.html",
+      "!dist/assets/libmpvOverlay-*.js",
+      "!dist/assets/libmpvOverlay-*.css",
+      "!electron/**/*.test.cjs",
+      "!electron/native-airplay-helper.swift",
+      "backend/proxy/**/*",
+      "package.json",
+      "!node_modules/**/*.map",
+      "!node_modules/@stripe/stripe-js/src/*.test.ts",
+      "!node_modules/@stripe/stripe-js/src/testUtils.ts"
     ],
-    "extraResources": [
-      {
-        "from": "resources/mpv",
-        "to": "mpv"
-      }
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**"
     ],
     "mac": {
-      "icon": "build-resources/icon.icns",
+      "icon": "build-resources/nexora-app-icon-master.png",
       "category": "public.app-category.entertainment",
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build-resources/entitlements.mac.plist",
+      "entitlementsInherit": "build-resources/entitlements.mac.plist",
+      "notarize": true,
       "target": [
         "dmg",
         "zip"
+      ],
+      "extraResources": [
+        {
+          "from": "build-resources/native-airplay",
+          "to": "native-airplay",
+          "filter": [
+            "nexora-airplay-helper"
+          ]
+        }
       ],
       "extendInfo": {
         "NSLocalNetworkUsageDescription": "Nexora scans your local network to find Chromecast devices you can cast to.",
@@ -112,14 +157,26 @@
     },
     "win": {
       "icon": "build-resources/icon.ico",
+      "requestedExecutionLevel": "asInvoker",
       "target": [
         "nsis",
         "portable"
       ]
     },
     "nsis": {
+      "artifactName": "${productName}-${version}-windows-${arch}-nsis.${ext}",
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Nexora",
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build-resources/icon.ico",
+      "uninstallerIcon": "build-resources/icon.ico",
+      "installerHeaderIcon": "build-resources/icon.ico"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-windows-${arch}-portable.${ext}"
     }
   }
 }

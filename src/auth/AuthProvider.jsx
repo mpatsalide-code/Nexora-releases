@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { isSupabaseConfigured, supabase } from './supabaseClient.js';
+import { getFreshSupabaseAccessToken } from './sessionToken.js';
 
 const AuthContext = createContext(null);
 const LOCAL_ACCOUNTS_KEY = 'nexora:local-accounts';
@@ -7,6 +8,8 @@ const LOCAL_SESSION_KEY = 'nexora:local-session';
 const REMEMBER_EMAIL_KEY = 'nexora:remember-email';
 const PASSWORD_ITERATIONS = 180000;
 const RECORDS_MISMATCH_MESSAGE = "The information provided doesn't match our records.";
+const LOCAL_AUTH_ENABLED = import.meta.env.DEV && import.meta.env.VITE_ALLOW_LOCAL_AUTH === 'true';
+const AUTH_CONFIGURATION_ERROR = 'Cloud sign-in is not configured for this build. Please install an official Nexora release.';
 
 export const SECURITY_QUESTIONS = [
   "What is your pet's name?",
@@ -113,7 +116,7 @@ export function AuthProvider({ children }) {
     async function loadSession() {
       if (!isSupabaseConfigured || !supabase) {
         localStorage.removeItem('nexora:demo-user');
-        const localUser = getLocalSessionUser();
+        const localUser = LOCAL_AUTH_ENABLED ? getLocalSessionUser() : null;
         if (!unsubscribed) {
           setUser(localUser);
           setLoading(false);
@@ -154,6 +157,7 @@ export function AuthProvider({ children }) {
     const normalizedEmail = normalizeEmail(email);
 
     if (!isSupabaseConfigured || !supabase) {
+      if (!LOCAL_AUTH_ENABLED) throw new Error(AUTH_CONFIGURATION_ERROR);
       const account = getLocalAccounts()[normalizedEmail];
       if (!account) {
         const error = new Error('No Nexora account exists for this email yet.');
@@ -194,6 +198,7 @@ export function AuthProvider({ children }) {
     const normalizedEmail = normalizeEmail(email);
 
     if (!isSupabaseConfigured || !supabase) {
+      if (!LOCAL_AUTH_ENABLED) throw new Error(AUTH_CONFIGURATION_ERROR);
       const accounts = getLocalAccounts();
       if (accounts[normalizedEmail]) {
         throw new Error('A Nexora account already exists for this email. Login instead.');
@@ -277,6 +282,9 @@ export function AuthProvider({ children }) {
   // through, so password reset instead verifies a locally-stored security
   // question/answer and lets the user set a new password in-app.
   const getLocalSecurityQuestion = useCallback((email) => {
+    if (!LOCAL_AUTH_ENABLED) {
+      return { exists: false, hasQuestion: false, question: '' };
+    }
     const normalizedEmail = normalizeEmail(email);
     const account = getLocalAccounts()[normalizedEmail];
     if (!account) {
@@ -290,6 +298,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   const verifyLocalSecurityAnswer = useCallback(async (email, answer) => {
+    if (!LOCAL_AUTH_ENABLED) return false;
     const normalizedEmail = normalizeEmail(email);
     const account = getLocalAccounts()[normalizedEmail];
     if (!account?.securityAnswerHash || !account?.securitySalt) return false;
@@ -298,6 +307,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   const resetLocalPassword = useCallback(async (email, answer, newPassword) => {
+    if (!LOCAL_AUTH_ENABLED) throw new Error(AUTH_CONFIGURATION_ERROR);
     const normalizedEmail = normalizeEmail(email);
     const accounts = getLocalAccounts();
     const account = accounts[normalizedEmail];
@@ -339,21 +349,7 @@ export function AuthProvider({ children }) {
   // to expire, so the token handed to the caller is always valid.
   const getFreshAccessToken = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) return null;
-
-    const { data, error } = await supabase.auth.getSession();
-    if (error) throw error;
-    let currentSession = data.session;
-    if (!currentSession) return null;
-
-    const expiresAtMs = (currentSession.expires_at || 0) * 1000;
-    const isExpiringSoon = !currentSession.expires_at || expiresAtMs - Date.now() < 60_000;
-    if (isExpiringSoon) {
-      const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession();
-      if (refreshError) throw refreshError;
-      currentSession = refreshed.session;
-    }
-
-    return currentSession?.access_token || null;
+    return getFreshSupabaseAccessToken(supabase);
   }, []);
 
   const value = useMemo(
@@ -362,6 +358,7 @@ export function AuthProvider({ children }) {
       session,
       loading,
       isCloudAuthEnabled: isSupabaseConfigured,
+      isLocalAuthEnabled: LOCAL_AUTH_ENABLED,
       rememberedEmail: localStorage.getItem(REMEMBER_EMAIL_KEY) || '',
       signIn,
       signUp,

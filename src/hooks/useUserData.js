@@ -4,8 +4,10 @@ import {
   loadUserData,
   removeDownloadItem,
   removeHistoryItem,
+  removePlaylistFromUserData,
   saveFavoritesData,
   saveHistoryData,
+  savePlaylistsData,
   saveSettingsData,
   saveUserData,
   toggleFavorite,
@@ -247,40 +249,55 @@ export function useUserData() {
 
   const addPlaylist = useCallback(
     (playlist) => {
-      persist((current) => ({
-        ...current,
-        playlists: [
-          {
-            id: playlist.id || `playlist-${Date.now()}`,
-            updatedAt: new Date().toISOString(),
-            autoUpdate: true,
-            ...playlist,
-          },
-          ...current.playlists,
-        ],
-      }));
+      setData((current) => {
+        const next = {
+          ...current,
+          playlists: [
+            {
+              id: playlist.id || `playlist-${Date.now()}`,
+              updatedAt: new Date().toISOString(),
+              autoUpdate: true,
+              ...playlist,
+            },
+            ...current.playlists,
+          ],
+        };
+        savePlaylistsData(next).catch(console.error);
+        return next;
+      });
     },
-    [persist],
+    [],
   );
 
   const updatePlaylist = useCallback(
     (playlist) => {
-      persist((current) => ({
-        ...current,
-        playlists: current.playlists.map((currentPlaylist) => (currentPlaylist.id === playlist.id ? playlist : currentPlaylist)),
-      }));
+      let persistenceStarted = false;
+      return new Promise((resolve, reject) => {
+        setData((current) => {
+          const next = {
+            ...current,
+            playlists: current.playlists.map((currentPlaylist) => (currentPlaylist.id === playlist.id ? playlist : currentPlaylist)),
+          };
+          if (!persistenceStarted) {
+            persistenceStarted = true;
+            savePlaylistsData(next).then(resolve, reject);
+          }
+          return next;
+        });
+      });
     },
-    [persist],
+    [],
   );
 
   const removePlaylist = useCallback(
     (playlistId) => {
-      persist((current) => ({
-        ...current,
-        playlists: current.playlists.filter((playlist) => playlist.id !== playlistId),
-      }));
+      setData((current) => {
+        const next = removePlaylistFromUserData(current, playlistId);
+        savePlaylistsData(next).catch(console.error);
+        return next;
+      });
     },
-    [persist],
+    [],
   );
 
   const updateSettings = useCallback(

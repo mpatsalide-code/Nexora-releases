@@ -15,7 +15,6 @@ create table if not exists public.favorites (
   media_type text not null check (media_type in ('live', 'movie', 'series')),
   title text not null,
   poster_url text,
-  stream_url text,
   metadata jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -27,7 +26,6 @@ create table if not exists public.watch_history (
   user_id uuid not null references auth.users(id) on delete cascade,
   media_id text not null,
   title text not null,
-  stream_url text,
   progress_seconds integer not null default 0,
   duration_seconds integer not null default 0,
   completed boolean not null default false,
@@ -42,10 +40,6 @@ create table if not exists public.playlists (
   user_id uuid not null references auth.users(id) on delete cascade,
   name text not null,
   source_type text not null check (source_type in ('m3u', 'xtream')),
-  source_url text,
-  xtream_host text,
-  xtream_username text,
-  xtream_password text,
   auto_update boolean not null default true,
   refresh_interval_minutes integer not null default 60,
   last_synced_at timestamptz,
@@ -61,7 +55,6 @@ create table if not exists public.playlist_items (
   media_type text not null check (media_type in ('live', 'movie', 'series')),
   group_title text,
   logo_url text,
-  stream_url text not null,
   metadata jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   unique(playlist_id, media_id)
@@ -75,23 +68,23 @@ alter table public.playlist_items enable row level security;
 
 create policy "Users can manage own profile"
   on public.profiles for all
-  using (auth.uid() = id)
-  with check (auth.uid() = id);
+  using ((select auth.uid()) = id)
+  with check ((select auth.uid()) = id);
 
 create policy "Users can manage own favorites"
   on public.favorites for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 create policy "Users can manage own watch history"
   on public.watch_history for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 create policy "Users can manage own playlists"
   on public.playlists for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 create policy "Users can read own playlist items"
   on public.playlist_items for select
@@ -100,6 +93,16 @@ create policy "Users can read own playlist items"
       select 1
       from public.playlists p
       where p.id = playlist_items.playlist_id
-      and p.user_id = auth.uid()
+      and p.user_id = (select auth.uid())
     )
   );
+
+create index if not exists favorites_user_id_idx on public.favorites (user_id);
+create index if not exists watch_history_user_id_idx on public.watch_history (user_id);
+create index if not exists playlists_user_id_idx on public.playlists (user_id);
+create index if not exists playlist_items_playlist_id_idx on public.playlist_items (playlist_id);
+
+-- Provider credentials and playable stream URLs are device-local secrets.
+-- The cloud Data API does not expose playlist records.
+revoke all on public.playlists from anon, authenticated;
+revoke all on public.playlist_items from anon, authenticated;

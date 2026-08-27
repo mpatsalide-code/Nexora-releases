@@ -3,6 +3,7 @@ const https = require('node:https');
 const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
+const downloadEncryption = require('../../electron/downloadEncryption.cjs');
 
 const DEFAULT_PORT = Number(process.env.NEXORA_PROXY_PORT || 4873);
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
@@ -369,19 +370,27 @@ function rewriteLocalManifest(text, requestedDir) {
     .join('\n');
 }
 
-function serveLocalFile(req, res, allowedRoot, requestedPath) {
+async function serveLocalFile(req, res, allowedRoot, requestedPath, encryptionKey) {
   const filePath = resolveSafeLocalPath(allowedRoot, requestedPath);
   if (!filePath) {
     writeJson(res, 403, { error: 'This path is outside the downloads folder.' });
     return;
   }
 
+  // Format-detected, not forced: files downloaded before encryption shipped
+  // have no header and are served exactly as before. Only files with a
+  // valid header (and only when we actually have the device key available
+  // to decrypt them) take the decryption path.
+  let encHeader = null;
+  if (encryptionKey) {
+    encHeader = await downloadEncryption.readHeader(filePath).catch(() => null);
+  }
+
   if (path.extname(filePath).toLowerCase() === '.m3u8') {
-    fs.readFile(filePath, 'utf8', (readError, text) => {
-      if (readError) {
-        writeJson(res, 404, { error: 'Downloaded file was not found.' });
-        return;
-      }
+    try {
+      const text = encHeader
+        ? (await downloadEncryption.decryptWholeFile(filePath, encHeader, encryptionKey)).toString('utf8')
+        : await fs.promises.readFile(filePath, 'utf8');
       const rewritten = rewriteLocalManifest(text, path.dirname(requestedPath));
       res.writeHead(200, {
         'Content-Type': 'application/vnd.apple.mpegurl',
@@ -390,7 +399,9 @@ function serveLocalFile(req, res, allowedRoot, requestedPath) {
         'Access-Control-Allow-Origin': '*',
       });
       res.end(req.method === 'HEAD' ? undefined : rewritten);
-    });
+    } catch {
+      writeJson(res, 404, { error: 'Downloaded file was not found.' });
+    }
     return;
   }
 
@@ -400,13 +411,24 @@ function serveLocalFile(req, res, allowedRoot, requestedPath) {
       return;
     }
 
+    // For encrypted files, the size that matters to the browser/hls.js is
+    // the original plaintext size, not the larger on-disk size (which
+    // includes per-chunk IV/tag overhead).
+    const contentSize = encHeader ? encHeader.originalSize : stats.size;
     const contentType = getLocalContentType(filePath);
     const range = req.headers.range;
+
+    function pipeRange(start, end) {
+      if (encHeader) {
+        return downloadEncryption.createDecryptedRangeStream(filePath, encHeader, encryptionKey, start, end).pipe(res);
+      }
+      return fs.createReadStream(filePath, { start, end }).pipe(res);
+    }
 
     if (!range) {
       res.writeHead(200, {
         'Content-Type': contentType,
-        'Content-Length': stats.size,
+        'Content-Length': contentSize,
         'Accept-Ranges': 'bytes',
         'Access-Control-Allow-Origin': '*',
       });
@@ -414,21 +436,21 @@ function serveLocalFile(req, res, allowedRoot, requestedPath) {
         res.end();
         return;
       }
-      fs.createReadStream(filePath).pipe(res);
+      pipeRange(0, contentSize - 1);
       return;
     }
 
     const match = /^bytes=(\d*)-(\d*)$/.exec(range);
     if (!match) {
-      res.writeHead(416, { 'Content-Range': `bytes */${stats.size}` });
+      res.writeHead(416, { 'Content-Range': `bytes */${contentSize}` });
       res.end();
       return;
     }
 
     const start = match[1] ? Number(match[1]) : 0;
-    const end = match[2] ? Number(match[2]) : stats.size - 1;
-    if (Number.isNaN(start) || Number.isNaN(end) || start > end || end >= stats.size) {
-      res.writeHead(416, { 'Content-Range': `bytes */${stats.size}` });
+    const end = match[2] ? Number(match[2]) : contentSize - 1;
+    if (Number.isNaN(start) || Number.isNaN(end) || start > end || end >= contentSize) {
+      res.writeHead(416, { 'Content-Range': `bytes */${contentSize}` });
       res.end();
       return;
     }
@@ -436,7 +458,7 @@ function serveLocalFile(req, res, allowedRoot, requestedPath) {
     res.writeHead(206, {
       'Content-Type': contentType,
       'Content-Length': end - start + 1,
-      'Content-Range': `bytes ${start}-${end}/${stats.size}`,
+      'Content-Range': `bytes ${start}-${end}/${contentSize}`,
       'Accept-Ranges': 'bytes',
       'Access-Control-Allow-Origin': '*',
     });
@@ -444,11 +466,11 @@ function serveLocalFile(req, res, allowedRoot, requestedPath) {
       res.end();
       return;
     }
-    fs.createReadStream(filePath, { start, end }).pipe(res);
+    pipeRange(start, end);
   });
 }
 
-function createProxyServer(allowedLocalRoot = '') {
+function createProxyServer(allowedLocalRoot = '', encryptionKey = null) {
   return http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range');
@@ -473,7 +495,9 @@ function createProxyServer(allowedLocalRoot = '') {
         writeJson(res, 400, { error: 'Missing path query parameter.' });
         return;
       }
-      serveLocalFile(req, res, allowedLocalRoot, requestedPath);
+      serveLocalFile(req, res, allowedLocalRoot, requestedPath, encryptionKey).catch((error) => {
+        writeJson(res, 500, { error: error.message || 'Failed to serve local file.' });
+      });
       return;
     }
 
@@ -503,8 +527,8 @@ function createProxyServer(allowedLocalRoot = '') {
   });
 }
 
-function startProxyServer({ port = DEFAULT_PORT, host = '127.0.0.1', quiet = false, allowedLocalRoot = '' } = {}) {
-  const server = createProxyServer(allowedLocalRoot);
+function startProxyServer({ port = DEFAULT_PORT, host = '127.0.0.1', quiet = false, allowedLocalRoot = '', encryptionKey = null } = {}) {
+  const server = createProxyServer(allowedLocalRoot, encryptionKey);
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);

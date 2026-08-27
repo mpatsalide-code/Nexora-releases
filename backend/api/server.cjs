@@ -4,68 +4,172 @@ const { URL } = require('node:url');
 const { getSupabaseAdmin } = require('../auth/supabaseAdmin.cjs');
 
 const PORT = Number(process.env.NEXORA_API_PORT || 4880);
+const MAX_BODY_BYTES = 1024 * 1024;
+const LOCAL_DEMO_USER_ID = 'local-demo-user';
+const RESOURCE_TABLES = Object.freeze({
+  favorites: 'favorites',
+  history: 'watch_history',
+});
+const RESOURCE_FIELDS = Object.freeze({
+  favorites: new Set(['id', 'media_id', 'media_type', 'title', 'poster_url', 'metadata']),
+  history: new Set([
+    'id',
+    'media_id',
+    'title',
+    'progress_seconds',
+    'duration_seconds',
+    'completed',
+    'metadata',
+    'watched_at',
+  ]),
+});
+const ALLOWED_ORIGINS = new Set([
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'null',
+]);
 
 const memoryStore = {
   favorites: [],
   history: [],
-  playlists: [],
 };
 
-function sendJson(res, statusCode, payload) {
+class HttpError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+function getCorsHeaders(req) {
+  const origin = req.headers.origin;
+  const headers = {
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Vary': 'Origin',
+  };
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
+  return headers;
+}
+
+function assertAllowedOrigin(req) {
+  const origin = req.headers.origin;
+  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    throw new HttpError(403, 'Origin is not allowed.');
+  }
+}
+
+function sendJson(req, res, statusCode, payload) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Cache-Control': 'no-store',
+    ...getCorsHeaders(req),
   });
-  res.end(JSON.stringify(payload));
+  res.end(statusCode === 204 ? undefined : JSON.stringify(payload));
 }
 
 async function readBody(req) {
   const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) {
+      throw new HttpError(413, 'Request body is too large.');
+    }
     chunks.push(chunk);
   }
   if (chunks.length === 0) return {};
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'Request body must be valid JSON.');
+  }
 }
 
-function getUserId(req) {
-  const auth = req.headers.authorization || '';
-  return auth.replace(/^Bearer\s+/i, '') || 'local-demo-user';
-}
-
-async function listRecords(table, userId) {
+async function getUserId(req) {
+  const authorization = String(req.headers.authorization || '');
+  const match = authorization.match(/^Bearer\s+(.+)$/i);
   const supabase = getSupabaseAdmin();
+
   if (!supabase) {
-    return memoryStore[table].filter((item) => item.user_id === userId || userId === 'local-demo-user');
+    const allowLocalDemo = process.env.NODE_ENV !== 'production'
+      && process.env.NEXORA_ALLOW_LOCAL_API_DEMO === 'true';
+    if (allowLocalDemo) return LOCAL_DEMO_USER_ID;
+    throw new HttpError(503, 'Cloud authentication is unavailable.');
   }
 
-  const { data, error } = await supabase.from(table).select('*').eq('user_id', userId).order('updated_at', { ascending: false });
+  if (!match?.[1]) {
+    throw new HttpError(401, 'A valid Supabase access token is required.');
+  }
+
+  const { data, error } = await supabase.auth.getUser(match[1]);
+  if (error || !data.user?.id) {
+    throw new HttpError(401, 'The access token is invalid or expired.');
+  }
+  return data.user.id;
+}
+
+async function listRecords(resource, userId) {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return memoryStore[resource].filter((item) => item.user_id === userId);
+  }
+
+  const { data, error } = await supabase
+    .from(RESOURCE_TABLES[resource])
+    .select('*')
+    .eq('user_id', userId)
+    .order('updated_at', { ascending: false });
   if (error) throw error;
   return data;
 }
 
-async function upsertRecord(table, userId, body) {
+async function upsertRecord(resource, userId, body) {
+  const writableBody = Object.fromEntries(
+    Object.entries(body).filter(([key]) => RESOURCE_FIELDS[resource].has(key)),
+  );
+  const requestedId = writableBody.id;
+  delete writableBody.id;
   const payload = {
-    id: body.id || randomUUID(),
+    ...writableBody,
+    id: requestedId || randomUUID(),
     user_id: userId,
-    ...body,
     updated_at: new Date().toISOString(),
   };
 
   const supabase = getSupabaseAdmin();
   if (!supabase) {
-    const index = memoryStore[table].findIndex((item) => item.id === payload.id);
+    const index = memoryStore[resource].findIndex((item) => (
+      item.user_id === userId
+      && (item.id === payload.id || (payload.media_id && item.media_id === payload.media_id))
+    ));
     if (index >= 0) {
-      memoryStore[table][index] = payload;
+      memoryStore[resource][index] = { ...memoryStore[resource][index], ...payload, id: memoryStore[resource][index].id };
     } else {
-      memoryStore[table].push(payload);
+      memoryStore[resource].push(payload);
     }
-    return payload;
+    return index >= 0 ? memoryStore[resource][index] : payload;
   }
 
-  const { data, error } = await supabase.from(table).upsert(payload).select().single();
+  const existingQuery = supabase
+    .from(RESOURCE_TABLES[resource])
+    .select('id')
+    .eq('user_id', userId)
+    .eq('media_id', payload.media_id);
+
+  const { data: existing, error: lookupError } = await existingQuery.maybeSingle();
+  if (lookupError) throw lookupError;
+
+  const query = existing
+    ? supabase
+      .from(RESOURCE_TABLES[resource])
+      .update({ ...writableBody, updated_at: payload.updated_at })
+      .eq('id', existing.id)
+      .eq('user_id', userId)
+    : supabase.from(RESOURCE_TABLES[resource]).insert(payload);
+  const { data, error } = await query.select().single();
   if (error) throw error;
   return data;
 }
@@ -73,8 +177,10 @@ async function upsertRecord(table, userId, body) {
 function createApiServer() {
   return http.createServer(async (req, res) => {
     try {
+      assertAllowedOrigin(req);
+
       if (req.method === 'OPTIONS') {
-        sendJson(res, 204, {});
+        sendJson(req, res, 204, {});
         return;
       }
 
@@ -82,32 +188,35 @@ function createApiServer() {
       const [, scope, resource] = url.pathname.split('/');
 
       if (url.pathname === '/api/health') {
-        sendJson(res, 200, { ok: true, service: 'nexora-api' });
+        sendJson(req, res, 200, { ok: true, service: 'nexora-api' });
         return;
       }
 
-      const allowed = new Set(['favorites', 'history', 'playlists']);
-      if (scope !== 'api' || !allowed.has(resource)) {
-        sendJson(res, 404, { error: 'Unknown Nexora API endpoint.' });
+      if (scope !== 'api' || !Object.hasOwn(RESOURCE_TABLES, resource)) {
+        sendJson(req, res, 404, { error: 'Unknown Nexora API endpoint.' });
         return;
       }
 
-      const userId = getUserId(req);
+      const userId = await getUserId(req);
 
       if (req.method === 'GET') {
-        sendJson(res, 200, { data: await listRecords(resource, userId) });
+        sendJson(req, res, 200, { data: await listRecords(resource, userId) });
         return;
       }
 
       if (req.method === 'POST' || req.method === 'PUT') {
         const body = await readBody(req);
-        sendJson(res, 200, { data: await upsertRecord(resource, userId, body) });
+        sendJson(req, res, 200, { data: await upsertRecord(resource, userId, body) });
         return;
       }
 
-      sendJson(res, 405, { error: 'Method not allowed.' });
+      sendJson(req, res, 405, { error: 'Method not allowed.' });
     } catch (error) {
-      sendJson(res, 500, { error: error.message });
+      const statusCode = error instanceof HttpError ? error.statusCode : 500;
+      if (statusCode === 500) console.error('Nexora API request failed:', error);
+      sendJson(req, res, statusCode, {
+        error: statusCode === 500 ? 'The request could not be completed.' : error.message,
+      });
     }
   });
 }

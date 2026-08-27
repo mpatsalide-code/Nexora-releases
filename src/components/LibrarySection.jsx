@@ -1,4 +1,3 @@
-import { AnimatePresence, motion } from 'framer-motion';
 import {
   Baby,
   CalendarClock,
@@ -17,28 +16,29 @@ import {
   Search,
   Trophy,
   Tv,
+  X,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDebounce } from '../hooks/useDebounce.js';
+import { useCatalogSearch } from '../hooks/useCatalogSearch.js';
 import { getCachedAssetUrl, isAssetUrlFailed, markAssetUrlFailed, proxifyAssetUrl } from '../services/proxyClient.js';
 import {
   getCategoryRank,
   getCleanCategory,
   getCleanMediaTitle,
   getCleanSeriesTitle,
-  getMediaLanguageLabel,
   getLiveCategoryRank,
 } from '../services/seriesService.js';
 import { getFavoriteKey } from '../services/userDataService.js';
 import LiveGuideGrid from './LiveGuideGrid.jsx';
 import MediaCard from './MediaCard.jsx';
+import AnimatedSearchField from './AnimatedSearchField.jsx';
 
 const INITIAL_RENDER_COUNT = 60;
 const RENDER_BATCH_SIZE = 48;
 const INITIAL_ROW_COUNT = 6;
 const ROW_BATCH_SIZE = 4;
 const ROW_ITEM_LIMIT = 10;
-const HERO_SCAN_LIMIT = 240;
 const EMPTY_ARRAY = [];
 const searchTextCache = new WeakMap();
 const categoryCache = new WeakMap();
@@ -141,71 +141,6 @@ function sortByTitle(items) {
 
 function formatCount(value) {
   return Number(value || 0).toLocaleString();
-}
-
-function firstValue(...values) {
-  return values.find((value) => value !== undefined && value !== null && String(value).trim());
-}
-
-function formatDurationLabel(value) {
-  const numericValue = Number(value);
-  if (Number.isFinite(numericValue) && numericValue > 0) {
-    const totalMinutes = numericValue > 400 ? Math.round(numericValue / 60) : Math.round(numericValue);
-    const hours = Math.floor(totalMinutes / 60);
-    const minutes = totalMinutes % 60;
-    return hours ? `${hours}h ${minutes ? `${minutes}m` : ''}`.trim() : `${minutes}m`;
-  }
-  return String(value || '').trim();
-}
-
-function getMediaYear(item) {
-  const rawDate = firstValue(
-    item?.year,
-    item?.metadata?.year,
-    item?.metadata?.releaseDate,
-    item?.metadata?.releasedate,
-    item?.metadata?.release_date,
-    item?.sourceItem?.metadata?.releaseDate,
-    item?.sourceItem?.metadata?.year,
-  );
-  const match = String(rawDate || '').match(/\b(19|20)\d{2}\b/);
-  return match?.[0] || '';
-}
-
-function getMediaRating(item) {
-  return firstValue(
-    item?.rating,
-    item?.metadata?.rating,
-    item?.metadata?.ageRating,
-    item?.metadata?.mpaa,
-    item?.sourceItem?.metadata?.rating,
-  );
-}
-
-function getMediaDuration(item) {
-  const rawDuration = firstValue(
-    item?.duration,
-    item?.runtime,
-    item?.durationSeconds,
-    item?.metadata?.duration,
-    item?.metadata?.runtime,
-    item?.metadata?.durationSeconds,
-    item?.sourceItem?.durationSeconds,
-    item?.sourceItem?.metadata?.duration,
-    item?.sourceItem?.metadata?.runtime,
-  );
-  return formatDurationLabel(rawDuration);
-}
-
-function getHeroMetadataParts(item, activeSection) {
-  if (!item || activeSection === 'live') return [];
-  return [
-    getMediaYear(item),
-    getMediaRating(item),
-    activeSection === 'series' ? firstValue(item.seasonCount && `${item.seasonCount} seasons`, item.episodes?.length && `${item.episodes.length} episodes`) : getMediaDuration(item),
-    firstValue(item.metadata?.genre, item.sourceItem?.metadata?.genre, getCategoryName(item, activeSection)),
-    getMediaLanguageLabel(item.sourceItem || item),
-  ].filter(Boolean).slice(0, 5);
 }
 
 function getLiveCategoryIcon(name = '') {
@@ -318,6 +253,14 @@ function getSearchScore(item, query) {
   return score;
 }
 
+function createSearchDocument(item, index) {
+  return {
+    id: index,
+    title: getDisplayTitle(item).toLowerCase(),
+    text: getSearchText(item),
+  };
+}
+
 function hasUsefulArtwork(item) {
   const metadata = item?.metadata || {};
   const sourceMetadata = item?.sourceItem?.metadata || {};
@@ -328,48 +271,6 @@ function hasUsefulArtwork(item) {
       metadata.backdrop ||
       sourceMetadata.backdrop,
   );
-}
-
-function getHeroScore(item, activeSection) {
-  const category = getCategoryName(item, activeSection);
-  const metadata = item?.metadata || {};
-  const sourceMetadata = item?.sourceItem?.metadata || {};
-  const text = [
-    category,
-    metadata.rawCategory,
-    sourceMetadata.rawCategory,
-    metadata.groupTitle,
-    sourceMetadata.groupTitle,
-    metadata.genre,
-    sourceMetadata.genre,
-    item?.subtitle,
-  ].filter(Boolean).join(' ').toLowerCase();
-
-  let score = 0;
-  if (hasUsefulArtwork(item)) score += 40;
-  if (metadata.backdrop || sourceMetadata.backdrop) score += 18;
-  if (/popular|recommended|featured|trending|top/.test(text)) score += 24;
-  if (/recent|latest|new|added/.test(text)) score += 16;
-  if (item?.versions?.length > 1) score += 10;
-  if (/^(?:movie|series|recommended)$/i.test(category)) score -= 4;
-  if (activeSection === 'live') score -= 10;
-  return score;
-}
-
-function getBestHeroItem(items, activeSection, fallbackItem = null) {
-  let bestItem = fallbackItem;
-  let bestScore = Number.NEGATIVE_INFINITY;
-  for (const item of items) {
-    const score = getHeroScore(item, activeSection);
-    if (
-      score > bestScore ||
-      (score === bestScore && getDisplayTitle(item).localeCompare(getDisplayTitle(bestItem), undefined, { sensitivity: 'base' }) < 0)
-    ) {
-      bestScore = score;
-      bestItem = item;
-    }
-  }
-  return bestItem;
 }
 
 function getGroupedFavoriteKey(item) {
@@ -478,13 +379,16 @@ const LibraryCardShell = memo(function LibraryCardShell({
 
 const ContinueCardShell = memo(function ContinueCardShell({
   item,
-  isFavorite = false,
   onPlay,
-  onToggleFavorite,
-  onDownload,
   onRemove,
 }) {
   const itemKey = item.historyKey || item.id;
+  const seasonNumber = Number(item.seasonNumber || item.metadata?.seasonNumber || item.metadata?.season) || 0;
+  const episodeNumber = Number(item.episodeNumber || item.metadata?.episodeNumber || item.metadata?.episode) || 0;
+  const episodeLabel = seasonNumber && episodeNumber
+    ? `Season ${seasonNumber}, Episode ${episodeNumber}`
+    : 'Resume where you left off';
+  const handlePlay = useCallback(() => onPlay?.(item), [item, onPlay]);
   const handleRemove = useCallback((event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -492,14 +396,26 @@ const ContinueCardShell = memo(function ContinueCardShell({
   }, [itemKey, onRemove]);
 
   return (
-    <div className="continue-card-shell">
-      <MediaCard
-        item={item}
-        onPlay={onPlay}
-        isFavorite={isFavorite}
-        onToggleFavorite={onToggleFavorite}
-        onDownload={onDownload}
-      />
+    <article className="continue-card-shell">
+      <button
+        type="button"
+        className="continue-card-main"
+        onClick={handlePlay}
+        aria-label={`Open ${getDisplayTitle(item)}, ${episodeLabel}`}
+      >
+        <span className="continue-card-art">
+          <ProxiedArtwork item={item} />
+          <span className="continue-card-art-shade" />
+          <span className="continue-play-button" aria-hidden="true">
+            <Play size={18} fill="currentColor" />
+          </span>
+        </span>
+        <span className="continue-card-copy">
+          <small>Continue watching</small>
+          <strong>{getDisplayTitle(item)}</strong>
+          <span>{episodeLabel}</span>
+        </span>
+      </button>
       <div className="continue-progress-track" aria-hidden="true">
         <span style={{ width: `${getContinueProgressPercent(item)}%` }} />
       </div>
@@ -509,9 +425,9 @@ const ContinueCardShell = memo(function ContinueCardShell({
         onClick={handleRemove}
         aria-label="Remove from Continue Watching"
       >
-        x
+        <X size={16} />
       </button>
-    </div>
+    </article>
   );
 });
 
@@ -528,6 +444,7 @@ function LibrarySection({
   onRemoveContinue,
   onDownload,
   isCatalogLoading = false,
+  precomputedCategoryGroups = EMPTY_ARRAY,
 }) {
   const copy = SECTION_COPY[activeSection];
   const HeaderIcon = copy.Icon;
@@ -539,6 +456,13 @@ function LibrarySection({
   const [visibleRowCount, setVisibleRowCount] = useState(INITIAL_ROW_COUNT);
   const [viewMode, setViewMode] = useState('cover');
   const [focusedGroupId, setFocusedGroupId] = useState('');
+  const normalizedQuery = deferredQuery.trim().toLowerCase();
+  const {
+    resultIndexes: searchResultIndexes,
+    isIndexing: isSearchIndexing,
+    isSearching: isWorkerSearching,
+    workerAvailable: isSearchWorkerAvailable,
+  } = useCatalogSearch(items, normalizedQuery, createSearchDocument);
 
   useEffect(() => {
     setQuery('');
@@ -567,7 +491,11 @@ function LibrarySection({
     return items.filter((item) => favoriteKeys.has(getFavoriteKey(item)));
   }, [activeSection, favoriteKeys, items]);
 
-  const categoryGroups = useMemo(() => {
+  const regularCategoryGroups = useMemo(() => {
+    if (precomputedCategoryGroups.length && activeSection !== 'search') {
+      return precomputedCategoryGroups;
+    }
+
     const groups = new Map();
     for (const item of items) {
       const category = getCategoryName(item, activeSection);
@@ -589,7 +517,11 @@ function LibrarySection({
         left.name.localeCompare(right.name, undefined, { sensitivity: 'base' })
       ));
 
-    if (activeSection !== 'live') return regularGroups;
+    return regularGroups;
+  }, [activeSection, items, precomputedCategoryGroups]);
+
+  const categoryGroups = useMemo(() => {
+    if (activeSection !== 'live') return regularCategoryGroups;
 
     const specialGroups = [
       recentItems.length
@@ -600,19 +532,27 @@ function LibrarySection({
         : null,
     ].filter(Boolean);
 
-    return [...specialGroups, ...regularGroups];
-  }, [activeSection, items, liveFavoriteItems, recentItems]);
+    return [...specialGroups, ...regularCategoryGroups];
+  }, [activeSection, liveFavoriteItems, recentItems, regularCategoryGroups]);
 
   const filteredItems = useMemo(() => {
-    const normalizedQuery = deferredQuery.trim().toLowerCase();
     if (!normalizedQuery) return items;
+    if (isSearchWorkerAvailable) {
+      return searchResultIndexes
+        .map((index) => items[index])
+        .filter(Boolean)
+        .sort((left, right) => (
+          getSearchScore(right, normalizedQuery) - getSearchScore(left, normalizedQuery) ||
+          getDisplayTitle(left).localeCompare(getDisplayTitle(right), undefined, { sensitivity: 'base' })
+        ));
+    }
     return items
       .filter((item) => getSearchText(item).includes(normalizedQuery))
       .sort((left, right) => (
         getSearchScore(right, normalizedQuery) - getSearchScore(left, normalizedQuery) ||
         getDisplayTitle(left).localeCompare(getDisplayTitle(right), undefined, { sensitivity: 'base' })
       ));
-  }, [deferredQuery, items]);
+  }, [isSearchWorkerAvailable, items, normalizedQuery, searchResultIndexes]);
 
   useEffect(() => {
     setVisibleCount(INITIAL_RENDER_COUNT);
@@ -626,8 +566,6 @@ function LibrarySection({
   );
 
   const hasMoreItems = visibleItems.length < filteredItems.length;
-  const normalizedQuery = deferredQuery.trim().toLowerCase();
-
   const rowGroups = useMemo(() => {
     if (normalizedQuery) return [];
     return categoryGroups
@@ -678,21 +616,10 @@ function LibrarySection({
     };
   }, [isCatalogLoading, contentRendered]);
 
-  const filteredItemById = useMemo(
-    () => new Map(filteredItems.map((item) => [item.id, item])),
-    [filteredItems],
-  );
-
-  const firstFilteredItem = useMemo(() => (
-    filteredItemById?.get(selectedItemId) || filteredItems[0] || null
-  ), [filteredItemById, filteredItems, selectedItemId]);
-
-  const heroItem = useMemo(() => {
-    if (selectedItemId) return firstFilteredItem;
-    return getBestHeroItem(filteredItems.slice(0, HERO_SCAN_LIMIT), activeSection, firstFilteredItem);
-  }, [activeSection, filteredItems, firstFilteredItem, selectedItemId]);
-
-  const selectedItem = firstFilteredItem || heroItem;
+  const selectedItem = useMemo(() => {
+    if (!selectedItemId) return filteredItems[0] || null;
+    return filteredItems.find((item) => item.id === selectedItemId) || filteredItems[0] || null;
+  }, [filteredItems, selectedItemId]);
 
   const withLiveSource = useCallback((item, source) => {
     if (activeSection !== 'live' || item?.type !== 'live') return item;
@@ -727,12 +654,16 @@ function LibrarySection({
 
   const openContinueItem = useCallback((item) => {
     if (!item) return;
+    if (activeSection === 'series') {
+      onSelectSeries(item.sourceSeries || item);
+      return;
+    }
     if (item.streamUrl) {
       onPlay(item);
       return;
     }
     openItem(item, { source: 'continue watching' });
-  }, [onPlay, openItem]);
+  }, [activeSection, onPlay, onSelectSeries, openItem]);
 
   const selectItem = useCallback((itemId) => {
     setSelectedItemId(itemId);
@@ -777,11 +708,11 @@ function LibrarySection({
   const showLoadingState = isCatalogLoading && items.length === 0;
   const emptyMessage = showLoadingState
     ? `Loading your ${pluralizeItemLabel(copy.itemLabel, 2)}…`
+    : normalizedQuery && isSearchIndexing ? `Preparing fast search for ${formatCount(items.length)} ${pluralizeItemLabel(copy.itemLabel, items.length)}…`
     : query.trim() ? `No ${pluralizeItemLabel(copy.itemLabel, 2)} found for "${query.trim()}".` : copy.empty;
   const itemCountLabel = showLoadingState
     ? 'Loading…'
     : `${formatCount(items.length)} ${pluralizeItemLabel(copy.itemLabel, items.length)}`;
-  const heroMetadataParts = getHeroMetadataParts(heroItem, activeSection);
   const liveDetailRows = activeSection === 'live' && selectedItemId ? getLiveDetailRows(selectedItem) : [];
   const sectionClass = [
     'library-section',
@@ -816,51 +747,15 @@ function LibrarySection({
             </button>
           ) : null}
         </div>
-        <label className="iptvplus-catalog-search">
-          <Search size={16} />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={`Search ${copy.title}`}
-            type="search"
-          />
-        </label>
+        <AnimatedSearchField
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={`Search ${copy.title}`}
+          isSearching={query !== deferredQuery || isWorkerSearching || (Boolean(normalizedQuery) && isSearchIndexing)}
+        />
       </header>
 
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={activeSection}
-          className="iptvplus-cover-mode"
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -16 }}
-          transition={{ duration: 0.22, ease: 'easeOut' }}
-        >
-          {heroItem && activeSection !== 'live' && viewMode === 'cover' && !normalizedQuery ? (
-            <section className="iptvplus-hero-panel">
-              <div className="iptvplus-hero-art">
-                <ProxiedArtwork item={heroItem} />
-              </div>
-              <div className="iptvplus-hero-shade" />
-              <div className="iptvplus-hero-copy">
-                <span className="eyebrow">{getCategoryName(heroItem, activeSection)}</span>
-                <h2>{getDisplayTitle(heroItem)}</h2>
-                {heroMetadataParts.length ? (
-                  <div className="iptvplus-hero-metadata">
-                    {heroMetadataParts.map((part) => <span key={part}>{part}</span>)}
-                  </div>
-                ) : null}
-                <p>{heroItem.metadata?.displayCategory || heroItem.category || `${copy.itemLabel} ready`}</p>
-                <div className="iptvplus-hero-actions">
-                  <button type="button" className="iptvplus-white-action" onClick={() => openItem(heroItem)}>
-                    <Play size={18} fill="currentColor" />
-                    {copy.action}
-                  </button>
-                </div>
-              </div>
-            </section>
-          ) : null}
-
+      <div key={activeSection} className={`iptvplus-cover-mode ${normalizedQuery ? 'search-results-active' : ''}`}>
           {continueItems.length > 0 && activeSection !== 'live' && viewMode === 'cover' && !normalizedQuery && !focusedGroup ? (
             <section className="iptvplus-cover-row continue-panel">
               <div className="iptvplus-row-heading">
@@ -871,15 +766,11 @@ function LibrarySection({
               </div>
               <div className="iptvplus-poster-scroller continue-scroller">
                 {continueItems.slice(0, ROW_ITEM_LIMIT).map((item) => {
-                  const isFavorite = favoriteLookup.keys.has(getGroupedFavoriteKey(item));
                   return (
                     <ContinueCardShell
                       key={item.historyKey || item.id}
                       item={item}
-                      isFavorite={isFavorite}
                       onPlay={openContinueItem}
-                      onToggleFavorite={onToggleFavorite}
-                      onDownload={onDownload}
                       onRemove={onRemoveContinue}
                     />
                   );
@@ -1095,8 +986,7 @@ function LibrarySection({
           ) : (
             <div className="library-empty">{emptyMessage}</div>
           )}
-        </motion.div>
-      </AnimatePresence>
+      </div>
     </section>
   );
 }

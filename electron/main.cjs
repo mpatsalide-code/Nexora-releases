@@ -1,5 +1,6 @@
-const { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, WebContentsView } = require('electron');
 const { Buffer } = require('node:buffer');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { appendFileSync, createWriteStream, existsSync, mkdirSync, statSync, unlinkSync } = require('node:fs');
 const http = require('node:http');
@@ -7,7 +8,31 @@ const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 const { PlaybackManager } = require('./playback-manager.cjs');
+const { TranscodeManager, cleanupStaleDirectories } = require('./transcode-manager.cjs');
+const { createCacheSliceStore } = require('./cache-slice-store.cjs');
+const { LibmpvPrototypeManager } = require('./libmpv-prototype-manager.cjs');
+const { LibmpvOverlayManager } = require('./libmpv-overlay-manager.cjs');
+const { CredentialVault, atomicWrite, cleanupOrphanedAtomicWrites } = require('./credential-vault.cjs');
+const { redactText } = require('./diagnostic-redaction.cjs');
 const { startProxyServer } = require('../backend/proxy/proxy-server.cjs');
+const downloadEncryption = require('./downloadEncryption.cjs');
+const {
+  isApprovedGithubUrl,
+  selectLatestGithubRelease,
+} = require('./update-check.cjs');
+const { isAllowedStripePortalUrl } = require('./stripe-portal.cjs');
+
+const packageMetadata = require('../package.json');
+const githubPublisher = Array.isArray(packageMetadata.build?.publish)
+  ? packageMetadata.build.publish.find((publisher) => publisher?.provider === 'github')
+  : null;
+// electron-builder strips the build metadata from the packaged package.json.
+// These fallbacks mirror the canonical publisher in the source package.json so
+// packaged builds can still check the official Nexora release repository.
+const GITHUB_RELEASE_OWNER = String(githubPublisher?.owner || 'mpatsalide-code').trim();
+const GITHUB_RELEASE_REPO = String(githubPublisher?.repo || 'Nexora-releases').trim();
+
+app.setName('Nexora');
 
 // Loads NEXORA_CHECKOUT_ENDPOINT_URL (and any other main-process-only config)
 // from a root .env file. Vite's import.meta.env only covers the renderer
@@ -28,6 +53,11 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const DEV_SERVER_URL = 'http://localhost:3000';
 const isDev = process.env.NODE_ENV === 'development';
+const libmpvPrototypeEnabled = !app.isPackaged
+  && process.platform === 'darwin'
+  && process.env.ENABLE_LIBMPV_PROTOTYPE === 'true';
+const libmpvOverlayPrototypeEnabled = libmpvPrototypeEnabled
+  && process.env.ENABLE_LIBMPV_OVERLAY_PROTOTYPE === 'true';
 const proxyPort = Number(process.env.NEXORA_PROXY_PORT || 4873);
 const PROVIDER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
 const runtimeAppIconPath = path.join(__dirname, '../build-resources/nexora-app-icon-master.png');
@@ -39,11 +69,22 @@ const packagedFallbackMacIconPath = path.join(process.resourcesPath, 'icon.png')
 let mainWindow;
 let proxyServer;
 let playbackManager;
+let transcodeManager;
+let castTranscodeManager;
+let libmpvPrototypeManager;
+let libmpvOverlayManager;
+let credentialVault;
+let historyStore;
+let favoritesStore;
+let catalogWriteQueue = Promise.resolve();
 let autoUpdater;
 let updateState = {
   status: 'idle',
   message: 'Updates have not been checked yet.',
 };
+let githubUpdateCheckPromise = null;
+let latestGithubUpdate = null;
+let relaunchRequested = false;
 
 const MAX_LOG_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -59,7 +100,7 @@ function writeCrashLog(label, detail) {
     if (existsSync(logFilePath) && statSync(logFilePath).size > MAX_LOG_FILE_BYTES) {
       unlinkSync(logFilePath);
     }
-    const line = `[${new Date().toISOString()}] ${label}: ${detail}\n`;
+    const line = `[${new Date().toISOString()}] ${label}: ${redactText(detail)}\n`;
     appendFileSync(logFilePath, line);
   } catch {
     // Logging must never crash the app it is trying to record a crash for.
@@ -67,13 +108,15 @@ function writeCrashLog(label, detail) {
 }
 
 process.on('uncaughtException', (error) => {
-  console.error('Nexora main process uncaught exception:', error);
-  writeCrashLog('uncaughtException', error?.stack || error?.message || String(error));
+  const detail = redactText(error?.stack || error?.message || String(error));
+  console.error('Nexora main process uncaught exception:', detail);
+  writeCrashLog('uncaughtException', detail);
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('Nexora main process unhandled rejection:', reason);
-  writeCrashLog('unhandledRejection', reason?.stack || reason?.message || String(reason));
+  const detail = redactText(reason?.stack || reason?.message || String(reason));
+  console.error('Nexora main process unhandled rejection:', detail);
+  writeCrashLog('unhandledRejection', detail);
 });
 
 function applyAppIcon() {
@@ -82,6 +125,88 @@ function applyAppIcon() {
   if (!iconPath || !existsSync(iconPath)) return;
   const icon = nativeImage.createFromPath(iconPath);
   if (!icon.isEmpty()) app.dock.setIcon(icon);
+}
+
+function configureApplicationMenu() {
+  const isMac = process.platform === 'darwin';
+  const template = [
+    ...(isMac ? [{
+      label: 'Nexora',
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    }] : []),
+    {
+      label: 'File',
+      submenu: [
+        { role: isMac ? 'close' : 'quit' },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        ...(isMac ? [
+          { role: 'pasteAndMatchStyle' },
+          { role: 'delete' },
+          { role: 'selectAll' },
+          { type: 'separator' },
+          {
+            label: 'Speech',
+            submenu: [
+              { role: 'startSpeaking' },
+              { role: 'stopSpeaking' },
+            ],
+          },
+        ] : [
+          { role: 'delete' },
+          { type: 'separator' },
+          { role: 'selectAll' },
+        ]),
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        ...(isDev ? [{ role: 'toggleDevTools' }] : []),
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: 'Window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        ...(isMac ? [
+          { type: 'separator' },
+          { role: 'front' },
+        ] : [
+          { role: 'close' },
+        ]),
+      ],
+    },
+  ];
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 function getElectronWindowIconPath() {
@@ -113,6 +238,13 @@ function publishUpdateStatus(nextState) {
   return updateState;
 }
 
+// Tracks which stage of the update lifecycle we're in, so the generic
+// 'error' event (which fires for failures at ANY stage — checking,
+// downloading, or installing) can report an accurate message instead of
+// always saying "Update check failed" even when e.g. the install step is
+// what actually failed.
+let currentUpdateStage = 'idle';
+
 function configureUpdaterEvents() {
   // electron-updater reads app.getVersion() when it's required, so it must not
   // be required until after app.whenReady() resolves.
@@ -121,10 +253,12 @@ function configureUpdaterEvents() {
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('checking-for-update', () => {
+    currentUpdateStage = 'checking';
     publishUpdateStatus({ status: 'checking', message: 'Checking for updates...' });
   });
 
   autoUpdater.on('update-available', (info) => {
+    currentUpdateStage = 'checking';
     publishUpdateStatus({
       status: 'available',
       version: info.version,
@@ -133,10 +267,12 @@ function configureUpdaterEvents() {
   });
 
   autoUpdater.on('update-not-available', () => {
+    currentUpdateStage = 'idle';
     publishUpdateStatus({ status: 'current', message: 'Nexora is already up to date.' });
   });
 
   autoUpdater.on('download-progress', (progress) => {
+    currentUpdateStage = 'downloading';
     publishUpdateStatus({
       status: 'downloading',
       progress: Math.round(progress.percent || 0),
@@ -145,6 +281,7 @@ function configureUpdaterEvents() {
   });
 
   autoUpdater.on('update-downloaded', (info) => {
+    currentUpdateStage = 'downloaded';
     publishUpdateStatus({
       status: 'downloaded',
       version: info.version,
@@ -154,19 +291,53 @@ function configureUpdaterEvents() {
   });
 
   autoUpdater.on('error', (error) => {
+    const stageLabel = {
+      checking: 'Update check failed',
+      downloading: 'Update download failed',
+      installing: 'Update install failed',
+      idle: 'Update failed',
+    }[currentUpdateStage] || 'Update failed';
+
+    console.error(`Nexora ${stageLabel} (stage=${currentUpdateStage})`, {
+      code: error?.code || 'unknown',
+    });
+
+    // macOS's Squirrel.Mac update-apply step validates the downloaded
+    // update's code signature before it'll replace the running app. This
+    // app has no Developer ID certificate (see every build log's "skipped
+    // macOS application code signing" warning), so the install step
+    // reliably fails here with a codesign validation error — this is a
+    // real platform requirement, not a bug we can code our way around.
+    // Surface a specific, actionable message instead of the generic
+    // "Update install failed: <cryptic codesign error>" a user can't act on.
+    const isMacSigningInstallFailure = currentUpdateStage === 'installing'
+      && /code signature|codesign|did not pass validation/i.test(error.message || '');
+
+    if (isMacSigningInstallFailure) {
+      publishUpdateStatus({
+        status: 'install-blocked-unsigned',
+        message: "Update downloaded, but couldn't install automatically. Please download the latest version manually.",
+      });
+      return;
+    }
+
     publishUpdateStatus({
       status: 'error',
-      message: `Update check failed: ${error.message}`,
+      message: getSafeUpdaterFailureMessage(stageLabel, error),
     });
   });
 }
 
-function getCachePath() {
+function getDatabaseDirectory() {
   const cacheDir = path.join(app.getPath('userData'), 'database');
   if (!existsSync(cacheDir)) {
-    mkdirSync(cacheDir, { recursive: true });
+    mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
   }
-  return path.join(cacheDir, 'local-cache.json');
+  return cacheDir;
+}
+
+function getCachePath() {
+  return path.join(getDatabaseDirectory(), 'local-cache.json');
 }
 
 // Settings (theme, display mode, etc.) live in their own small file so that
@@ -176,11 +347,15 @@ function getCachePath() {
 // slow enough (multi-second, in practice) to make theme switching feel
 // broken, so settings get a dedicated fast path instead.
 function getSettingsPath() {
-  const cacheDir = path.join(app.getPath('userData'), 'database');
-  if (!existsSync(cacheDir)) {
-    mkdirSync(cacheDir, { recursive: true });
-  }
-  return path.join(cacheDir, 'settings.json');
+  return path.join(getDatabaseDirectory(), 'settings.json');
+}
+
+function getHistoryPath() {
+  return path.join(getDatabaseDirectory(), 'history.json');
+}
+
+function getFavoritesPath() {
+  return path.join(getDatabaseDirectory(), 'favorites.json');
 }
 
 async function readSettingsOverride() {
@@ -195,15 +370,11 @@ async function readSettingsOverride() {
 
 async function readCache() {
   const cachePath = getCachePath();
+  let payload;
   try {
-    const payload = await fs.readFile(cachePath, 'utf8');
-    const cache = JSON.parse(payload);
-    const settingsOverride = await readSettingsOverride();
-    if (settingsOverride) {
-      cache.settings = { ...(cache.settings || {}), ...settingsOverride };
-    }
-    return cache;
-  } catch {
+    payload = await fs.readFile(cachePath, 'utf8');
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
     const seed = {
       favorites: [],
       history: [],
@@ -215,9 +386,30 @@ async function readCache() {
         playbackEngineUserSelected: false,
       },
     };
-    await fs.writeFile(cachePath, JSON.stringify(seed, null, 2));
+    await writeCache(seed);
     return seed;
   }
+
+  const storedCache = JSON.parse(payload);
+  const protectedCache = credentialVault
+    ? await credentialVault.protectCache(storedCache)
+    : { value: storedCache, changed: false };
+  if (protectedCache.changed) {
+    await atomicWrite(cachePath, JSON.stringify(protectedCache.value, null, 2));
+  }
+  const revealedCache = credentialVault
+    ? await credentialVault.revealCache(protectedCache.value)
+    : protectedCache;
+  const cache = revealedCache.value;
+  const historyOverride = await historyStore?.read();
+  if (Array.isArray(historyOverride)) cache.history = historyOverride;
+  const favoritesOverride = await favoritesStore?.read();
+  if (Array.isArray(favoritesOverride)) cache.favorites = favoritesOverride;
+  const settingsOverride = await readSettingsOverride();
+  if (settingsOverride) {
+    cache.settings = { ...(cache.settings || {}), ...settingsOverride };
+  }
+  return cache;
 }
 
 const COMPACT_ITEM_FIELDS = [
@@ -443,6 +635,7 @@ function sanitizeDownloadPayload(payload = {}) {
     versionLabel: safeString(payload.versionLabel, 160),
     seasonNumber: payload.seasonNumber ? safeNumber(payload.seasonNumber, 0, 0, 10000) : null,
     episodeNumber: payload.episodeNumber ? safeNumber(payload.episodeNumber, 0, 0, 10000) : null,
+    durationSeconds: safeNumber(payload.durationSeconds, 0, 0, 864000),
     poster: safeHttpUrl(payload.poster),
     headers: sanitizeHeaders(payload.headers),
   };
@@ -509,8 +702,15 @@ function compactPlaylistItem(item, playlist) {
 
 async function writeCache(nextCache) {
   const cachePath = getCachePath();
+  // History is owned by its lightweight sidecar once that file exists. A
+  // playlist refresh can begin with an older renderer snapshot; allowing that
+  // full-cache save to rewrite the sidecar would erase newer playback progress.
+  const persistedHistory = await historyStore?.read();
+  const persistedFavorites = await favoritesStore?.read();
   const safeCache = {
     ...nextCache,
+    history: Array.isArray(persistedHistory) ? persistedHistory : nextCache.history,
+    favorites: Array.isArray(persistedFavorites) ? persistedFavorites : nextCache.favorites,
     playlists: (nextCache.playlists || []).map((playlist) => ({
       ...playlist,
       xtream: normalizeXtreamRef(playlist.xtream) || playlist.xtream,
@@ -518,13 +718,28 @@ async function writeCache(nextCache) {
       items: Array.isArray(playlist.items) ? playlist.items.map((item) => compactPlaylistItem(item, playlist)) : [],
     })),
   };
-  await fs.writeFile(cachePath, JSON.stringify(safeCache, null, 2));
+  const protectedCache = credentialVault
+    ? await credentialVault.protectCache(safeCache)
+    : { value: safeCache };
+  await atomicWrite(cachePath, JSON.stringify(protectedCache.value, null, 2));
   // Keep the fast-path settings file in sync so it never goes stale relative
   // to a full save (e.g. importing a playlist alongside a recent settings change).
   if (isPlainObject(safeCache.settings)) {
-    await fs.writeFile(getSettingsPath(), JSON.stringify(safeCache.settings, null, 2));
+    await atomicWrite(getSettingsPath(), JSON.stringify(safeCache.settings, null, 2));
+  }
+  if (!Array.isArray(persistedHistory) && Array.isArray(safeCache.history)) {
+    await historyStore?.write(safeCache.history);
+  }
+  if (!Array.isArray(persistedFavorites) && Array.isArray(safeCache.favorites)) {
+    await favoritesStore?.write(safeCache.favorites);
   }
   return safeCache;
+}
+
+function enqueueCatalogWrite(operation) {
+  const queued = catalogWriteQueue.then(operation);
+  catalogWriteQueue = queued.catch(() => {});
+  return queued;
 }
 
 async function waitForDevServer(url, retries = 60) {
@@ -594,12 +809,19 @@ async function showStartupError(title, detail) {
 }
 
 async function createWindow() {
+  const staleCleanupStartedAt = Date.now();
+  await cleanupStaleDirectories();
+  console.info('NEXORA_TRANSCODE_STARTUP_CLEANUP', {
+    elapsedMs: Date.now() - staleCleanupStartedAt,
+  });
+
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
-    minWidth: 1024,
+    minWidth: 900,
     minHeight: 720,
-    backgroundColor: '#050505',
+    backgroundColor: libmpvPrototypeEnabled ? '#00000000' : '#050505',
+    transparent: libmpvPrototypeEnabled,
     show: false,
     icon: getElectronWindowIconPath(),
     title: 'Nexora',
@@ -614,9 +836,75 @@ async function createWindow() {
     },
   });
   playbackManager = new PlaybackManager({ getWindow: () => mainWindow });
+  transcodeManager = new TranscodeManager();
+  libmpvPrototypeManager = new LibmpvPrototypeManager({
+    enabled: libmpvPrototypeEnabled,
+    getWindow: () => mainWindow,
+  });
+  libmpvOverlayManager = new LibmpvOverlayManager({
+    enabled: libmpvOverlayPrototypeEnabled,
+    getWindow: () => mainWindow,
+    WebContentsViewClass: WebContentsView,
+    BrowserWindowClass: BrowserWindow,
+    surface: process.env.LIBMPV_OVERLAY_SURFACE === 'window' ? 'window' : 'view',
+    devUrl: isDev ? `${DEV_SERVER_URL}/libmpv-overlay.html` : '',
+  });
+  // Cast receivers fetch this stream from another device on the LAN, so this
+  // dedicated converter must not share the loopback-only in-app server.
+  castTranscodeManager = new TranscodeManager({ host: '0.0.0.0' });
+
+  // Keep mpv's separate native window (it can't be truly embedded on macOS —
+  // mpv's --wid embedding only works on X11/Windows) sized/positioned over
+  // the app content area. Debounced so a drag doesn't spam the mpv IPC
+  // socket with a set_property call on every intermediate frame.
+  let mpvRepositionTimer = null;
+  const scheduleMpvReposition = () => {
+    clearTimeout(mpvRepositionTimer);
+    mpvRepositionTimer = setTimeout(() => {
+      playbackManager?.repositionMpvWindow();
+    }, 120);
+  };
+  mainWindow.on('move', scheduleMpvReposition);
+  mainWindow.on('move', () => libmpvOverlayManager?.handleWindowResize());
+  mainWindow.on('resize', scheduleMpvReposition);
+  mainWindow.on('resize', () => libmpvOverlayManager?.handleWindowResize());
+  mainWindow.on('restore', scheduleMpvReposition);
+  mainWindow.on('enter-full-screen', () => {
+    console.info('NEXORA_WINDOW_FULLSCREEN_EVENT', {
+      event: 'enter',
+      at: new Date().toISOString(),
+      transcodeActive: Boolean(transcodeManager?.session),
+    });
+  });
+  mainWindow.on('leave-full-screen', () => {
+    console.info('NEXORA_WINDOW_FULLSCREEN_EVENT', {
+      event: 'leave',
+      at: new Date().toISOString(),
+      transcodeActive: Boolean(transcodeManager?.session),
+    });
+  });
+
+  // mpv's window has no static --ontop (that would cover unrelated apps
+  // system-wide) — instead it's kept above Nexora specifically only while
+  // Nexora is the focused app, and allowed to drop back when the user
+  // switches to something else entirely. See setMpvOnTop in
+  // playback-manager.cjs.
+  mainWindow.on('focus', () => playbackManager?.setMpvOnTop(true));
+  mainWindow.on('blur', () => playbackManager?.setMpvOnTop(false));
+
+  // On macOS, closing the window doesn't quit the app (window-all-closed
+  // below doesn't call app.quit() there), so the existing before-quit
+  // cleanup wouldn't fire and an active mpv child could be left orphaned
+  // with no parent window if the user just closes the window.
+  mainWindow.on('closed', () => {
+    void playbackManager?.stopMpv({ silent: true });
+    void transcodeManager?.destroy();
+    libmpvPrototypeManager?.destroy();
+    libmpvOverlayManager?.destroy();
+  });
 
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
-    console.error(`Nexora failed to load ${validatedURL}: ${errorCode} ${errorDescription}`);
+    console.error(`Nexora failed to load ${redactText(validatedURL)}: ${errorCode} ${redactText(errorDescription)}`);
     showMainWindow();
   });
 
@@ -627,8 +915,9 @@ async function createWindow() {
 
   mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
     if (level >= 2) {
-      console.error(`[Nexora renderer] ${sourceId}:${line} ${message}`);
-      writeCrashLog('renderer-console-error', `${sourceId}:${line} ${message}`);
+      const detail = `${redactText(sourceId)}:${line} ${redactText(message)}`;
+      console.error(`[Nexora renderer] ${detail}`);
+      writeCrashLog('renderer-console-error', detail);
     }
   });
 
@@ -643,7 +932,7 @@ async function createWindow() {
   });
 
   mainWindow.webContents.once('did-finish-load', () => {
-    console.log('Nexora main: did-finish-load', mainWindow.webContents.getURL());
+    console.log('Nexora main: did-finish-load', redactText(mainWindow.webContents.getURL()));
     showMainWindow();
   });
 
@@ -688,7 +977,7 @@ async function createWindow() {
     const appOrigin = isDev ? DEV_SERVER_URL : 'file://';
     if (url.startsWith(appOrigin)) return;
     event.preventDefault();
-    console.warn(`Nexora blocked an in-app navigation to ${url}`);
+    console.warn(`Nexora blocked an in-app navigation to ${redactText(url)}`);
     shell.openExternal(url).catch(() => {});
   });
 }
@@ -833,6 +1122,15 @@ function getManagedDownloadPath(payload = {}, url = '') {
   return isHlsUrl(url) ? path.join(itemDir, 'index.m3u8') : path.join(itemDir, `${baseName}${extension}`);
 }
 
+function resolveManagedDownloadPath(filePath = '') {
+  const safePath = safeString(filePath, 4096);
+  if (!safePath) return '';
+  const downloadsRoot = path.resolve(getDownloadsRoot());
+  const resolvedPath = path.resolve(downloadsRoot, safePath);
+  if (resolvedPath === downloadsRoot || !resolvedPath.startsWith(`${downloadsRoot}${path.sep}`)) return '';
+  return resolvedPath;
+}
+
 function isHlsUrl(url = '') {
   try {
     const parsed = new globalThis.URL(url);
@@ -881,11 +1179,9 @@ const ACTIVE_PACKAGE_STATES = new Set(['active', 'trialing', 'paid', 'valid']);
 let devPremiumBypassEnabled = false;
 
 function hasActiveNexoraPlusPackage(settings = {}) {
-  // Development bypass: mirror the renderer's explicit local override. This is
-  // intentionally not gated by app.isPackaged so a packaged local test build
-  // can still exercise Plus-only desktop IPC paths.
+  // Never honor renderer-controlled development overrides in a shipped build.
   try {
-    if (process.env.VITE_NEXORA_DEV_PREMIUM === 'true' || devPremiumBypassEnabled) return true;
+    if (!app.isPackaged && (process.env.VITE_NEXORA_DEV_PREMIUM === 'true' || devPremiumBypassEnabled)) return true;
   } catch {
     // ignore
   }
@@ -931,6 +1227,7 @@ function normalizeDownloadRecord(payload = {}, filePath = '', result = {}) {
     version: payload.version || payload.versionLabel || payload.languageCode || '',
     seasonNumber: payload.seasonNumber || null,
     episodeNumber: payload.episodeNumber || null,
+    durationSeconds: Number(payload.durationSeconds || 0) || 0,
     poster: payload.poster || '',
     sourceUrl: payload.url || '',
     headers: payload.headers || {},
@@ -978,6 +1275,53 @@ async function unpersistDownloadRecord(recordId) {
     ...cache,
     downloads: downloads.filter((download) => download.id !== recordId),
   });
+}
+
+// One-time cleanup for the download-key.enc -> download-key-local.bin
+// migration: any already-encrypted download on disk was necessarily
+// encrypted under the old Keychain-based key, which is unrecoverable (every
+// unsigned rebuild invalidated it — see downloadEncryption.cjs). Must run
+// before the first call to getOrCreateDeviceKey anywhere in the app, since
+// that call creates the marker this checks. No-ops on every run after the
+// first. Unencrypted legacy downloads (from before encryption existed at
+// all) are untouched — they're unaffected by the key change.
+let pendingDownloadPurgeNotice = null;
+
+async function purgeOrphanedEncryptedDownloads() {
+  if (!downloadEncryption.isFirstRunUnderLocalKeyScheme(app.getPath('userData'))) {
+    return;
+  }
+
+  const cache = await readCache();
+  const downloads = Array.isArray(cache.downloads) ? cache.downloads : [];
+  const kept = [];
+  let purgedCount = 0;
+
+  for (const record of downloads) {
+    const filePath = record.localFilePath;
+    const isOrphanedEncrypted = filePath && existsSync(filePath) && downloadEncryption.isEncryptedSync(filePath);
+    if (!isOrphanedEncrypted) {
+      kept.push(record);
+      continue;
+    }
+    purgedCount += 1;
+    try {
+      const targetPath = statSync(filePath).isDirectory() ? filePath : path.dirname(filePath);
+      if (shell.trashItem) {
+        await shell.trashItem(targetPath);
+      } else {
+        await fs.rm(targetPath, { recursive: true, force: true });
+      }
+    } catch (error) {
+      console.error(`Nexora: failed to remove orphaned encrypted download at ${filePath}:`, error.message);
+    }
+  }
+
+  if (purgedCount > 0) {
+    await writeCache({ ...cache, downloads: kept });
+    pendingDownloadPurgeNotice = { purgedCount };
+    console.warn(`Nexora: removed ${purgedCount} download(s) encrypted under a now-unrecoverable key (one-time migration). User will be prompted to re-download.`);
+  }
 }
 
 function sendDownloadProgress(sender, payload) {
@@ -1146,8 +1490,14 @@ async function downloadHlsToFolder({ url, filePath, headers = {}, mediaId, sende
 
   let bytesDownloaded = 0;
   const totalItems = assets.length + 1;
-  await fs.writeFile(filePath, rewritten.join('\n'));
-  bytesDownloaded += Buffer.byteLength(rewritten.join('\n'));
+  const encryptionKey = downloadEncryption.getOrCreateDeviceKey(app.getPath('userData'));
+  const manifestBuffer = Buffer.from(rewritten.join('\n'), 'utf8');
+  if (encryptionKey) {
+    await downloadEncryption.encryptBufferToFile(manifestBuffer, filePath, encryptionKey);
+  } else {
+    await fs.writeFile(filePath, manifestBuffer);
+  }
+  bytesDownloaded += manifestBuffer.length;
 
   for (let index = 0; index < assets.length; index += 1) {
     if (isDownloadCancelled(mediaId)) throw makeDownloadCancelledError();
@@ -1155,7 +1505,11 @@ async function downloadHlsToFolder({ url, filePath, headers = {}, mediaId, sende
     const assetPath = path.join(folder, asset.filename);
     if (!existsSync(assetPath)) {
       const response = await fetchDownloadBuffer(asset.url, headers);
-      await fs.writeFile(assetPath, response.buffer);
+      if (encryptionKey) {
+        await downloadEncryption.encryptBufferToFile(response.buffer, assetPath, encryptionKey);
+      } else {
+        await fs.writeFile(assetPath, response.buffer);
+      }
       bytesDownloaded += response.buffer.length;
     } else {
       bytesDownloaded += getPartialDownloadSize(assetPath);
@@ -1180,28 +1534,92 @@ async function downloadHlsToFolder({ url, filePath, headers = {}, mediaId, sende
   return { bytesDownloaded, totalBytes: bytesDownloaded, percent: 100 };
 }
 
-function downloadStreamToFile({ url, filePath, headers = {}, mediaId, sender, downloadRecord = null }, redirectCount = 0) {
+// Encrypted downloads can't safely resume by naively appending raw bytes
+// (the existing partial file might be in the other format if encryption
+// availability changed between runs, e.g. userData became briefly
+// unwritable) or safely be read via the plain byte-count resume check the
+// unencrypted path uses. This resolves the correct plaintext resume offset
+// for whichever format applies, discarding a stale/mismatched partial file
+// rather than trying to mix formats.
+async function resolveDownloadStartState(filePath, encryptionKey) {
+  const fileExists = existsSync(filePath);
+  const fileIsEncrypted = fileExists && downloadEncryption.isEncryptedSync(filePath);
+
+  if (encryptionKey) {
+    if (fileExists && !fileIsEncrypted) {
+      try { unlinkSync(filePath); } catch { /* ignore */ }
+      return { partialBytes: 0, resumeState: null };
+    }
+    const resumeState = fileExists ? await downloadEncryption.resolveResumeState(filePath) : null;
+    return { partialBytes: resumeState ? resumeState.plaintextOffset : 0, resumeState };
+  }
+
+  if (fileIsEncrypted) {
+    try { unlinkSync(filePath); } catch { /* ignore */ }
+    return { partialBytes: 0, resumeState: null };
+  }
+  return { partialBytes: getPartialDownloadSize(filePath), resumeState: null };
+}
+
+// Unifies the encrypted and raw write paths behind one write/finish/abort
+// interface so the response-handling logic below doesn't need to branch.
+async function createDownloadSink(filePath, encryptionKey, isResume, resumeState) {
+  if (encryptionKey) {
+    const writer = new downloadEncryption.EncryptedFileWriter(encryptionKey);
+    if (isResume && resumeState) {
+      await writer.openForResume(filePath, resumeState);
+    } else {
+      await writer.openFresh(filePath);
+    }
+    return {
+      write: (chunk) => writer.write(chunk),
+      finish: () => writer.end(),
+      abort: () => writer.abort(),
+    };
+  }
+
+  const file = createWriteStream(filePath, { flags: isResume ? 'a' : 'w' });
+  return {
+    write: (chunk) => new Promise((resolveWrite, rejectWrite) => {
+      const onError = (error) => rejectWrite(error);
+      if (file.write(chunk)) {
+        resolveWrite();
+        return;
+      }
+      file.once('drain', resolveWrite);
+      file.once('error', onError);
+    }),
+    finish: () => new Promise((resolveFinish, rejectFinish) => {
+      file.end(() => file.close((closeError) => (closeError ? rejectFinish(closeError) : resolveFinish())));
+    }),
+    abort: () => new Promise((resolveAbort) => file.close(() => resolveAbort())),
+  };
+}
+
+async function downloadStreamToFile({ url, filePath, headers = {}, mediaId, sender, downloadRecord = null }, redirectCount = 0) {
   if (!url) {
-    return Promise.reject(new Error('Missing download URL.'));
+    throw new Error('Missing download URL.');
   }
   if (isDownloadCancelled(mediaId)) {
-    return Promise.reject(makeDownloadCancelledError());
+    throw makeDownloadCancelledError();
   }
 
   let parsed;
   try {
     parsed = new globalThis.URL(url);
   } catch {
-    return Promise.reject(new Error('Invalid download URL.'));
+    throw new Error('Invalid download URL.');
   }
 
   if (!['http:', 'https:'].includes(parsed.protocol)) {
-    return Promise.reject(new Error('Only HTTP and HTTPS downloads are supported.'));
+    throw new Error('Only HTTP and HTTPS downloads are supported.');
   }
+
+  const encryptionKey = downloadEncryption.getOrCreateDeviceKey(app.getPath('userData'));
+  const { partialBytes, resumeState } = await resolveDownloadStartState(filePath, encryptionKey);
 
   return new Promise((resolve, reject) => {
     const client = parsed.protocol === 'https:' ? https : http;
-    const partialBytes = getPartialDownloadSize(filePath);
     const requestHeaders = {
       'User-Agent': PROVIDER_USER_AGENT,
       Accept: '*/*',
@@ -1219,96 +1637,70 @@ function downloadStreamToFile({ url, filePath, headers = {}, mediaId, sender, do
         rejectUnauthorized: false,
         headers: requestHeaders,
       },
-      (response) => {
-        if ([301, 302, 303, 307, 308].includes(response.statusCode || 0) && response.headers.location) {
-          response.resume();
-          if (redirectCount >= 5) {
-            reject(new Error('Too many redirects while downloading.'));
-            return;
-          }
-          downloadStreamToFile({
-            url: new globalThis.URL(response.headers.location, parsed).toString(),
-            filePath,
-            headers,
-            mediaId,
-            sender,
-            downloadRecord,
-          }, redirectCount + 1).then(resolve, reject);
-          return;
-        }
-
-        const status = response.statusCode || 0;
-        if (status === 416 && partialBytes > 0) {
-          response.resume();
-          sendDownloadProgress(sender, {
-            mediaId,
-            status: 'completed',
-            bytesDownloaded: partialBytes,
-            totalBytes: partialBytes,
-            percent: 100,
-            filePath,
-            downloadRecord: downloadRecord
-              ? makeDownloadProgressRecord(downloadRecord, 'completed', {
-                bytesDownloaded: partialBytes,
-                totalBytes: partialBytes,
-                percent: 100,
-                filePath,
-              })
-              : null,
-          });
-          resolve({ bytesDownloaded: partialBytes, totalBytes: partialBytes });
-          return;
-        }
-
-        if (status < 200 || status >= 300) {
-          response.resume();
-          reject(new Error(`Download failed with ${status} ${response.statusMessage || ''}`.trim()));
-          return;
-        }
-
-        const isResume = partialBytes > 0 && status === 206;
-        const responseBytes = Number(response.headers['content-length'] || 0) || 0;
-        const totalBytes = isResume ? partialBytes + responseBytes : responseBytes;
-        let bytesDownloaded = isResume ? partialBytes : 0;
-        let lastProgressAt = 0;
-        const file = createWriteStream(filePath, { flags: isResume ? 'a' : 'w' });
-
-        sendDownloadProgress(sender, {
-          mediaId,
-          status: isResume ? 'resuming' : 'downloading',
-          bytesDownloaded,
-          totalBytes,
-          percent: totalBytes ? Math.round((bytesDownloaded / totalBytes) * 100) : null,
-          filePath,
-          downloadRecord: downloadRecord
-            ? makeDownloadProgressRecord(downloadRecord, isResume ? 'resuming' : 'downloading', {
-              bytesDownloaded,
-              totalBytes,
-              percent: totalBytes ? Math.round((bytesDownloaded / totalBytes) * 100) : 0,
+      async (response) => {
+        try {
+          if ([301, 302, 303, 307, 308].includes(response.statusCode || 0) && response.headers.location) {
+            response.resume();
+            if (redirectCount >= 5) {
+              reject(new Error('Too many redirects while downloading.'));
+              return;
+            }
+            downloadStreamToFile({
+              url: new globalThis.URL(response.headers.location, parsed).toString(),
               filePath,
-            })
-            : null,
-        });
-
-        response.on('data', (chunk) => {
-          if (isDownloadCancelled(mediaId)) {
-            response.destroy();
-            file.close(() => reject(makeDownloadCancelledError()));
+              headers,
+              mediaId,
+              sender,
+              downloadRecord,
+            }, redirectCount + 1).then(resolve, reject);
             return;
           }
-          bytesDownloaded += chunk.length;
-          const now = Date.now();
-          if (now - lastProgressAt < 250) return;
-          lastProgressAt = now;
+
+          const status = response.statusCode || 0;
+          if (status === 416 && partialBytes > 0) {
+            response.resume();
+            sendDownloadProgress(sender, {
+              mediaId,
+              status: 'completed',
+              bytesDownloaded: partialBytes,
+              totalBytes: partialBytes,
+              percent: 100,
+              filePath,
+              downloadRecord: downloadRecord
+                ? makeDownloadProgressRecord(downloadRecord, 'completed', {
+                  bytesDownloaded: partialBytes,
+                  totalBytes: partialBytes,
+                  percent: 100,
+                  filePath,
+                })
+                : null,
+            });
+            resolve({ bytesDownloaded: partialBytes, totalBytes: partialBytes });
+            return;
+          }
+
+          if (status < 200 || status >= 300) {
+            response.resume();
+            reject(new Error(`Download failed with ${status} ${response.statusMessage || ''}`.trim()));
+            return;
+          }
+
+          const isResume = partialBytes > 0 && status === 206;
+          const responseBytes = Number(response.headers['content-length'] || 0) || 0;
+          const totalBytes = isResume ? partialBytes + responseBytes : responseBytes;
+          let bytesDownloaded = isResume ? partialBytes : 0;
+          let lastProgressAt = 0;
+          const sink = await createDownloadSink(filePath, encryptionKey, isResume, resumeState);
+
           sendDownloadProgress(sender, {
             mediaId,
-            status: 'downloading',
+            status: isResume ? 'resuming' : 'downloading',
             bytesDownloaded,
             totalBytes,
             percent: totalBytes ? Math.round((bytesDownloaded / totalBytes) * 100) : null,
             filePath,
             downloadRecord: downloadRecord
-              ? makeDownloadProgressRecord(downloadRecord, 'downloading', {
+              ? makeDownloadProgressRecord(downloadRecord, isResume ? 'resuming' : 'downloading', {
                 bytesDownloaded,
                 totalBytes,
                 percent: totalBytes ? Math.round((bytesDownloaded / totalBytes) * 100) : 0,
@@ -1316,33 +1708,70 @@ function downloadStreamToFile({ url, filePath, headers = {}, mediaId, sender, do
               })
               : null,
           });
-        });
 
-        file.on('finish', () => {
-          file.close(() => {
-            sendDownloadProgress(sender, {
-              mediaId,
-              status: 'completed',
-              bytesDownloaded,
-              totalBytes: totalBytes || bytesDownloaded,
-              percent: 100,
-              filePath,
-              downloadRecord: downloadRecord
-                ? makeDownloadProgressRecord(downloadRecord, 'completed', {
-                  bytesDownloaded,
-                  totalBytes: totalBytes || bytesDownloaded,
-                  percent: 100,
-                  filePath,
-                })
-                : null,
+          response.on('data', (chunk) => {
+            if (isDownloadCancelled(mediaId)) {
+              response.destroy();
+              sink.abort().finally(() => reject(makeDownloadCancelledError()));
+              return;
+            }
+            response.pause();
+            bytesDownloaded += chunk.length;
+            sink.write(chunk).then(() => {
+              response.resume();
+              const now = Date.now();
+              if (now - lastProgressAt < 250) return;
+              lastProgressAt = now;
+              sendDownloadProgress(sender, {
+                mediaId,
+                status: 'downloading',
+                bytesDownloaded,
+                totalBytes,
+                percent: totalBytes ? Math.round((bytesDownloaded / totalBytes) * 100) : null,
+                filePath,
+                downloadRecord: downloadRecord
+                  ? makeDownloadProgressRecord(downloadRecord, 'downloading', {
+                    bytesDownloaded,
+                    totalBytes,
+                    percent: totalBytes ? Math.round((bytesDownloaded / totalBytes) * 100) : 0,
+                    filePath,
+                  })
+                  : null,
+              });
+            }).catch((error) => {
+              response.destroy();
+              sink.abort().finally(() => reject(error));
             });
-            resolve({ bytesDownloaded, totalBytes: totalBytes || bytesDownloaded });
           });
-        });
 
-        file.on('error', reject);
-        response.on('error', reject);
-        response.pipe(file);
+          response.on('end', () => {
+            sink.finish().then(() => {
+              sendDownloadProgress(sender, {
+                mediaId,
+                status: 'completed',
+                bytesDownloaded,
+                totalBytes: totalBytes || bytesDownloaded,
+                percent: 100,
+                filePath,
+                downloadRecord: downloadRecord
+                  ? makeDownloadProgressRecord(downloadRecord, 'completed', {
+                    bytesDownloaded,
+                    totalBytes: totalBytes || bytesDownloaded,
+                    percent: 100,
+                    filePath,
+                  })
+                  : null,
+              });
+              resolve({ bytesDownloaded, totalBytes: totalBytes || bytesDownloaded });
+            }).catch(reject);
+          });
+
+          response.on('error', (error) => {
+            sink.abort().finally(() => reject(error));
+          });
+        } catch (error) {
+          reject(error);
+        }
       },
     );
 
@@ -1431,6 +1860,11 @@ async function downloadMedia(event, payload = {}) {
       return { ok: false, cancelled: true };
     }
 
+    console.error(
+      `Nexora download failed: mediaId=${downloadPayload.mediaId} url=${downloadUrl} filePath=${filePath}`,
+      error && error.stack || error,
+    );
+
     const failedRecord = normalizeDownloadRecord(downloadPayload, filePath, {
       status: 'failed',
       bytesDownloaded: getPartialDownloadSize(filePath),
@@ -1455,9 +1889,17 @@ let castClient = null;
 const castDevicesByName = new Map();
 let activeCastDevice = null;
 let activeCastDeviceName = '';
+let castStatusSnapshot = null;
 let airplayBonjour = null;
 let airplayBrowser = null;
 const airplayDevicesById = new Map();
+let activeAirplayDevice = null;
+let activeAirplaySessionId = '';
+let airplayStatusSnapshot = null;
+let nativeAirplayProcess = null;
+let nativeAirplayStopping = false;
+let castTimeOffset = 0;
+let airplayTimeOffset = 0;
 
 function broadcastCastDevices() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -1469,12 +1911,20 @@ function broadcastCastDevices() {
   mainWindow.webContents.send('nexora:cast:devices', devices);
 }
 
+function broadcastCastStatus(status = castStatusSnapshot) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('nexora:cast:status', status);
+}
+
 function getCastClient() {
   if (castClient) return castClient;
   // Lazily required: this opens mDNS/SSDP sockets on instantiation, which
   // should only happen once a user actually opens the Cast panel.
-  const ChromecastAPI = require('chromecast-api');
+  const ChromecastAPI = require('./chromecast-client.cjs');
   castClient = new ChromecastAPI();
+  castClient.on('warning', (error) => {
+    writeCrashLog('chromecast-mdns-warning', error?.message || String(error));
+  });
   castClient.on('device', (device) => {
     castDevicesByName.set(device.name, device);
     broadcastCastDevices();
@@ -1502,6 +1952,186 @@ function broadcastAirplayDevices() {
   mainWindow.webContents.send('nexora:airplay:devices', Array.from(airplayDevicesById.values()).filter((device) => !isLocalAirplayHost(device.host)));
 }
 
+function broadcastAirplayStatus(status = airplayStatusSnapshot) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('nexora:airplay:status', status);
+}
+
+function getNativeAirplayHelperPath() {
+  if (process.platform !== 'darwin') return '';
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'native-airplay', 'nexora-airplay-helper')
+    : path.join(__dirname, '../build-resources/native-airplay/nexora-airplay-helper');
+}
+
+function sendNativeAirplayCommand(command) {
+  if (!nativeAirplayProcess?.stdin?.writable) return false;
+  nativeAirplayProcess.stdin.write(`${command}\n`);
+  return true;
+}
+
+function stopNativeAirplayProcess() {
+  const child = nativeAirplayProcess;
+  if (!child) return;
+  nativeAirplayStopping = true;
+  sendNativeAirplayCommand('stop');
+  const killTimer = setTimeout(() => {
+    if (nativeAirplayProcess === child) child.kill('SIGTERM');
+  }, 1500);
+  killTimer.unref?.();
+}
+
+function handleNativeAirplayMessage(message, child) {
+  if (nativeAirplayProcess !== child || !isPlainObject(message)) return;
+  if (message.type === 'error') {
+    airplayStatusSnapshot = {
+      active: false,
+      mode: 'native',
+      state: 'error',
+      error: safeString(message.message, 1000) || 'Native AirPlay failed.',
+    };
+    broadcastAirplayStatus();
+    return;
+  }
+  if (message.type === 'ready') {
+    airplayStatusSnapshot = {
+      active: true,
+      mode: 'native',
+      state: 'choosing',
+      deviceName: 'Apple AirPlay picker',
+    };
+    broadcastAirplayStatus();
+    return;
+  }
+  if (message.type === 'route') {
+    const active = Boolean(message.active);
+    airplayStatusSnapshot = {
+      active: true,
+      mode: 'native',
+      state: active ? 'playing' : 'choosing',
+      deviceName: active ? 'AirPlay device' : 'Apple AirPlay picker',
+    };
+    broadcastAirplayStatus();
+    return;
+  }
+  if (message.type === 'playback' && airplayStatusSnapshot?.mode === 'native') {
+    airplayStatusSnapshot = {
+      ...airplayStatusSnapshot,
+      state: airplayStatusSnapshot.state === 'choosing'
+        ? 'choosing'
+        : safeString(message.state, 40) || airplayStatusSnapshot.state,
+    };
+    broadcastAirplayStatus();
+    return;
+  }
+  if (message.type === 'seeked' && airplayStatusSnapshot?.mode === 'native') {
+    airplayStatusSnapshot = {
+      ...airplayStatusSnapshot,
+      currentTime: airplayTimeOffset + safeNumber(message.currentTime, 0, 0, 24 * 60 * 60),
+    };
+    broadcastAirplayStatus();
+    return;
+  }
+  if (message.type === 'progress' && airplayStatusSnapshot?.mode === 'native') {
+    airplayStatusSnapshot = {
+      ...airplayStatusSnapshot,
+      currentTime: airplayTimeOffset + safeNumber(message.currentTime, 0, 0, 24 * 60 * 60),
+      duration: safeNumber(message.duration, 0, 0, 24 * 60 * 60),
+      paused: Boolean(message.paused),
+      volume: safeNumber(message.volume, 1, 0, 1),
+      muted: Boolean(message.muted),
+    };
+    broadcastAirplayStatus();
+  }
+}
+
+async function startNativeAirplay(payload = {}) {
+  if (process.platform !== 'darwin') {
+    return { ok: false, error: 'Native AirPlay pairing is only available on macOS.' };
+  }
+  const helperPath = getNativeAirplayHelperPath();
+  if (!helperPath || !existsSync(helperPath)) {
+    return { ok: false, error: 'The native AirPlay helper is missing. Rebuild Nexora and try again.' };
+  }
+  const prepared = await prepareCastPlayback(payload, '', { airplay: true });
+  if (!prepared.ok) return prepared;
+  const mediaUrl = prepared.url;
+  airplayTimeOffset = prepared.timeOffset;
+
+  stopNativeAirplayProcess();
+  const mainWindowBounds = mainWindow && !mainWindow.isDestroyed()
+    ? mainWindow.getBounds()
+    : null;
+  const child = spawn(helperPath, [
+    mediaUrl,
+    safeString(payload.title, 300) || 'Nexora',
+    String(prepared.receiverStartTime),
+    String(mainWindowBounds ? mainWindowBounds.x + (mainWindowBounds.width / 2) : ''),
+    String(mainWindowBounds ? mainWindowBounds.y + (mainWindowBounds.height / 2) : ''),
+  ], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  nativeAirplayProcess = child;
+  nativeAirplayStopping = false;
+  airplayStatusSnapshot = {
+    active: true,
+    mode: 'native',
+    state: 'launching',
+    deviceName: 'Apple AirPlay picker',
+  };
+  broadcastAirplayStatus();
+
+  let stdoutBuffer = '';
+  child.stdout.on('data', (chunk) => {
+    stdoutBuffer += chunk.toString();
+    const lines = stdoutBuffer.split(/\r?\n/);
+    stdoutBuffer = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        handleNativeAirplayMessage(JSON.parse(line), child);
+      } catch {
+        writeCrashLog('native-airplay-invalid-message', line.slice(0, 1000));
+      }
+    }
+  });
+  child.stderr.on('data', (chunk) => {
+    writeCrashLog('native-airplay-stderr', chunk.toString().slice(0, 2000));
+  });
+  child.on('error', (error) => {
+    if (nativeAirplayProcess !== child) return;
+    nativeAirplayProcess = null;
+    airplayTimeOffset = 0;
+    void castTranscodeManager?.stop();
+    airplayStatusSnapshot = {
+      active: false,
+      mode: 'native',
+      state: 'error',
+      error: error.message || 'Could not launch the native AirPlay picker.',
+    };
+    broadcastAirplayStatus();
+  });
+  child.on('exit', (code, signal) => {
+    if (nativeAirplayProcess !== child) return;
+    nativeAirplayProcess = null;
+    const wasStopping = nativeAirplayStopping;
+    nativeAirplayStopping = false;
+    airplayTimeOffset = 0;
+    void castTranscodeManager?.stop();
+    airplayStatusSnapshot = wasStopping || code === 0
+      ? null
+      : {
+        active: false,
+        mode: 'native',
+        state: 'error',
+        error: `Native AirPlay closed unexpectedly (${signal || code}).`,
+      };
+    broadcastAirplayStatus();
+  });
+
+  return { ok: true, status: airplayStatusSnapshot };
+}
+
 function getAirplayBrowser() {
   if (airplayBrowser) return airplayBrowser;
   const { Bonjour } = require('bonjour-service');
@@ -1518,6 +2148,18 @@ function getAirplayBrowser() {
   airplayBrowser.on('down', (service) => {
     const device = normalizeAirplayDevice(service);
     airplayDevicesById.delete(device.id);
+    if (activeAirplayDevice?.id === device.id) {
+      activeAirplayDevice = null;
+      activeAirplaySessionId = '';
+      airplayStatusSnapshot = {
+        active: false,
+        state: 'disconnected',
+        deviceId: device.id,
+        deviceName: device.name,
+        error: 'The AirPlay device disconnected from the network.',
+      };
+      broadcastAirplayStatus();
+    }
     broadcastAirplayDevices();
   });
   airplayBrowser.on('error', (error) => {
@@ -1533,32 +2175,35 @@ function scanAirplayDevices() {
   return Array.from(airplayDevicesById.values()).filter((device) => !isLocalAirplayHost(device.host));
 }
 
-function postAirplayPlay(device, url) {
-  const castUrl = resolveCastableUrl(url);
+function postAirplayRequest(device, {
+  path: requestPath,
+  body = '',
+  contentType = '',
+  sessionId = '',
+} = {}) {
   if (!device?.host || !device?.port) return Promise.resolve({ ok: false, error: 'No AirPlay device selected.' });
-  if (!castUrl) return Promise.resolve({ ok: false, error: 'This stream cannot be sent to AirPlay (no reachable network address found).' });
-
-  const body = `Content-Location: ${castUrl}\r\nStart-Position: 0\r\n\r\n`;
+  if (!requestPath) return Promise.resolve({ ok: false, error: 'No AirPlay command was provided.' });
+  const resolvedSessionId = sessionId || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const requestOptions = {
     host: device.host,
     port: device.port,
-    path: '/play',
+    path: requestPath,
     method: 'POST',
     timeout: 8000,
     headers: {
-      'Content-Type': 'text/parameters',
       'Content-Length': Buffer.byteLength(body),
       'User-Agent': 'MediaControl/1.0',
-      'X-Apple-Session-ID': `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      'X-Apple-Session-ID': resolvedSessionId,
       Connection: 'close',
     },
   };
+  if (contentType) requestOptions.headers['Content-Type'] = contentType;
 
   return new Promise((resolve) => {
     const request = http.request(requestOptions, (response) => {
       response.resume();
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        resolve({ ok: true, deviceName: device.name });
+        resolve({ ok: true, deviceName: device.name, sessionId: resolvedSessionId });
       } else if (response.statusCode === 401 || response.statusCode === 403) {
         resolve({
           ok: false,
@@ -1576,6 +2221,26 @@ function postAirplayPlay(device, url) {
   });
 }
 
+function postAirplayPlay(device, url, sessionId = '') {
+  const castUrl = resolveCastableUrl(url, device?.host);
+  if (!castUrl) return Promise.resolve({ ok: false, error: 'This stream cannot be sent to AirPlay (no reachable network address found).' });
+  return postAirplayRequest(device, {
+    path: '/play',
+    body: `Content-Location: ${castUrl}\r\nStart-Position: 0\r\n\r\n`,
+    contentType: 'text/parameters',
+    sessionId,
+  });
+}
+
+function postAirplayControl(device, command, sessionId) {
+  const paths = {
+    stop: '/stop',
+    pause: '/rate?value=0.000000',
+    resume: '/rate?value=1.000000',
+  };
+  return postAirplayRequest(device, { path: paths[command], sessionId });
+}
+
 function isLocalAirplayHost(host = '') {
   const value = String(host || '').trim().toLowerCase();
   if (!value) return false;
@@ -1586,31 +2251,101 @@ function isLocalAirplayHost(host = '') {
   return Boolean(hostname && (value === hostname || value === `${hostname}.local`));
 }
 
-function getLanAddress() {
-  const interfaces = os.networkInterfaces();
-  for (const name of Object.keys(interfaces)) {
-    for (const iface of interfaces[name] || []) {
-      if (iface.family === 'IPv4' && !iface.internal) return iface.address;
-    }
-  }
-  return '';
+function ipv4ToInteger(address = '') {
+  const parts = String(address).split('.').map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
+  return parts.reduce((value, part) => ((value << 8) | part) >>> 0, 0);
 }
 
-function resolveCastableUrl(url) {
+function getLanAddress(targetHost = '') {
+  const interfaces = os.networkInterfaces();
+  const candidates = Object.entries(interfaces).flatMap(([name, entries]) => (
+    (entries || [])
+      .filter((iface) => iface.family === 'IPv4' && !iface.internal)
+      .map((iface) => ({ ...iface, name }))
+  ));
+  const target = ipv4ToInteger(targetHost);
+  if (target !== null) {
+    const sameSubnet = candidates.find((iface) => {
+      const address = ipv4ToInteger(iface.address);
+      const netmask = ipv4ToInteger(iface.netmask);
+      return address !== null && netmask !== null && (address & netmask) === (target & netmask);
+    });
+    if (sameSubnet) return sameSubnet.address;
+  }
+  const preferred = candidates.find((iface) => !/^(awdl|llw|utun|bridge|vmnet|vbox|docker)/i.test(iface.name));
+  return preferred?.address || candidates[0]?.address || '';
+}
+
+function resolveCastableUrl(url, targetHost = '') {
   const safeUrl = safeHttpUrl(url);
   if (!safeUrl) return '';
   try {
     const parsed = new globalThis.URL(safeUrl);
     if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
-      const lanAddress = getLanAddress();
+      const lanAddress = getLanAddress(targetHost);
       if (!lanAddress) return '';
       parsed.hostname = lanAddress;
-      parsed.port = String(proxyPort);
+      // Keep dynamic ports used by the dedicated FFmpeg cast server. The
+      // regular proxy URL already carries proxyPort, so forcing every local
+      // URL to that port breaks transcoded cast playlists.
+      if (!parsed.port) parsed.port = String(proxyPort);
     }
     return parsed.toString();
   } catch {
     return '';
   }
+}
+
+function getUrlExtension(url = '') {
+  try {
+    return new globalThis.URL(url).pathname.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] || '';
+  } catch {
+    return '';
+  }
+}
+
+function needsCastTranscode(payload = {}, { airplay = false } = {}) {
+  const contentType = safeString(payload.contentType, 100).toLowerCase();
+  const extension = getUrlExtension(payload.sourceUrl || payload.url);
+  if (/matroska|x-msvideo|x-flv|video\/mp2t/.test(contentType)) return true;
+  if (['mkv', 'avi', 'flv', 'ts', 'm2ts', 'mpegts'].includes(extension)) return true;
+  if (airplay && (/dash|webm/.test(contentType) || ['mpd', 'webm'].includes(extension))) return true;
+  return false;
+}
+
+async function prepareCastPlayback(payload = {}, targetHost = '', options = {}) {
+  const playbackUrl = safeHttpUrl(payload.url);
+  const sourceUrl = safeHttpUrl(payload.sourceUrl) || playbackUrl;
+  if (!playbackUrl || !sourceUrl) return { ok: false, error: 'This stream does not have a valid cast URL.' };
+
+  const requestedStartTime = safeNumber(payload.currentTime, 0, 0, 24 * 60 * 60);
+  if (!needsCastTranscode(payload, options)) {
+    const url = resolveCastableUrl(playbackUrl, targetHost);
+    return url
+      ? { ok: true, url, receiverStartTime: requestedStartTime, timeOffset: 0, transcoded: false }
+      : { ok: false, error: 'This stream cannot be reached by the TV on the local network.' };
+  }
+
+  const result = await castTranscodeManager?.start({
+    url: sourceUrl,
+    headers: sanitizeHeaders(payload.headers),
+    mediaType: safeString(payload.mediaType, 32) || 'unknown',
+    startTime: requestedStartTime,
+    audioTrack: safeNumber(payload.audioTrack, 0, 0, 64),
+  });
+  if (!result?.ok || !result.url) {
+    return { ok: false, error: result?.error || 'Nexora could not prepare this stream for your TV.' };
+  }
+  const url = resolveCastableUrl(result.url, targetHost);
+  if (!url) return { ok: false, error: 'The prepared stream is not reachable from the TV.' };
+  return {
+    ok: true,
+    url,
+    receiverStartTime: 0,
+    timeOffset: Number(result.startTime || requestedStartTime) || 0,
+    transcoded: true,
+  };
 }
 
 // Checkout sessions are created by the Nexora backend (Lovable), which holds
@@ -1634,25 +2369,13 @@ try {
   // any `npm run build` has run) — process.env below still covers dev.
 }
 const CHECKOUT_ENDPOINT_URL = process.env.NEXORA_CHECKOUT_ENDPOINT_URL || generatedRuntimeConfig.NEXORA_CHECKOUT_ENDPOINT_URL;
+const CUSTOMER_PORTAL_ENDPOINT_URL = process.env.NEXORA_CUSTOMER_PORTAL_ENDPOINT_URL
+  || generatedRuntimeConfig.NEXORA_CUSTOMER_PORTAL_ENDPOINT_URL;
 const LOVABLE_PLAN_IDS = {
   weekly: 'premium_weekly',
   monthly: 'premium_monthly',
   annual: 'premium_annual',
 };
-
-// Decodes a JWT's payload for diagnostics only (no signature verification —
-// this never gates access, it just logs claims to help debug 401s: is the
-// token actually a JWT, is it expired, does its issuer match the Supabase
-// project this checkout endpoint expects).
-function decodeJwtPayloadForLogging(token) {
-  try {
-    const payloadSegment = token.split('.')[1];
-    const json = Buffer.from(payloadSegment, 'base64url').toString('utf8');
-    return JSON.parse(json);
-  } catch {
-    return null;
-  }
-}
 
 ipcMain.handle('nexora:stripe:create-checkout-session', async (_event, payload = {}) => {
   if (!CHECKOUT_ENDPOINT_URL) {
@@ -1669,25 +2392,10 @@ ipcMain.handle('nexora:stripe:create-checkout-session', async (_event, payload =
     return { ok: false, error: 'You must be signed in to upgrade.' };
   }
 
-  const claims = decodeJwtPayloadForLogging(accessToken);
-  console.log('[checkout] sending request', {
-    endpoint: CHECKOUT_ENDPOINT_URL,
-    planId,
-    tokenLength: accessToken.length,
-    tokenPrefix: `${accessToken.slice(0, 12)}…`,
-    claimsDecoded: Boolean(claims),
-    iss: claims?.iss,
-    aud: claims?.aud,
-    sub: claims?.sub,
-    exp: claims?.exp ? new Date(claims.exp * 1000).toISOString() : null,
-    expiredAlready: claims?.exp ? claims.exp * 1000 < Date.now() : null,
-  });
-
   const requestHeaders = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${accessToken}`,
   };
-  console.log('[checkout] actual headers:', JSON.stringify(requestHeaders));
 
   let response;
   try {
@@ -1696,12 +2404,11 @@ ipcMain.handle('nexora:stripe:create-checkout-session', async (_event, payload =
       headers: requestHeaders,
       body: JSON.stringify({ planId }),
     });
-  } catch (error) {
+  } catch {
     return { ok: false, error: 'Could not reach the payments server. Check your internet connection and try again.' };
   }
 
   const data = await response.json().catch(() => null);
-  console.log('[checkout] endpoint response', { status: response.status, body: data });
 
   if (response.status === 401) {
     return { ok: false, error: 'Your session expired, please log in again.' };
@@ -1716,14 +2423,97 @@ ipcMain.handle('nexora:stripe:create-checkout-session', async (_event, payload =
   return { ok: true, url: data.url };
 });
 
+ipcMain.handle('nexora:stripe:open-customer-portal', async (_event, payload = {}) => {
+  if (!CUSTOMER_PORTAL_ENDPOINT_URL) {
+    return { ok: false, error: 'Subscription management is not configured on this build.' };
+  }
+
+  const accessToken = safeString(payload?.accessToken, 4096);
+  if (!accessToken) return { ok: false, error: 'You must be signed in to manage your subscription.' };
+
+  let response;
+  try {
+    response = await fetch(CUSTOMER_PORTAL_ENDPOINT_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: '{}',
+    });
+  } catch {
+    return { ok: false, error: 'Could not reach the subscription service. Check your internet connection and try again.' };
+  }
+
+  const data = await response.json().catch(() => null);
+  if (response.status === 401) return { ok: false, error: 'Your session expired, please log in again.' };
+  if (response.status === 404) return { ok: false, error: 'No active subscription is available to manage.' };
+  if (!response.ok || !isAllowedStripePortalUrl(data?.url)) {
+    return { ok: false, error: data?.error || 'The billing portal could not be opened.' };
+  }
+
+  try {
+    await shell.openExternal(data.url);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Nexora could not open the billing portal.' };
+  }
+});
+
 app.whenReady().then(async () => {
+  configureApplicationMenu();
   applyAppIcon();
   configureUpdaterEvents();
+
+  // Chromium development builds on macOS can lose access to Keychain items
+  // when their unsigned identity changes. Packaged builds and Windows use the
+  // OS credential store by default; development migration can be enabled
+  // explicitly when testing it with a stable local signing identity.
+  const enableCredentialMigration = process.platform !== 'darwin'
+    || app.isPackaged
+    || process.env.NEXORA_ENABLE_DEV_CREDENTIAL_VAULT === 'true';
+  credentialVault = new CredentialVault({
+    secureStorage: safeStorage,
+    databaseDirectory: getDatabaseDirectory(),
+    enabled: enableCredentialMigration,
+  });
+  historyStore = createCacheSliceStore({
+    filePath: getHistoryPath(),
+    key: 'history',
+    credentialVault,
+  });
+  favoritesStore = createCacheSliceStore({
+    filePath: getFavoritesPath(),
+    key: 'favorites',
+    credentialVault,
+  });
+  const orphanedAtomicWrites = await Promise.all([
+    cleanupOrphanedAtomicWrites(getCachePath()),
+    cleanupOrphanedAtomicWrites(getSettingsPath()),
+    cleanupOrphanedAtomicWrites(getHistoryPath()),
+    cleanupOrphanedAtomicWrites(getFavoritesPath()),
+  ]);
+  console.info('NEXORA_ATOMIC_TEMP_CLEANUP', {
+    removed: orphanedAtomicWrites.reduce((sum, count) => sum + count, 0),
+  });
+
+  try {
+    await purgeOrphanedEncryptedDownloads();
+  } catch (error) {
+    console.error('Nexora: orphaned-download purge failed:', error.message);
+  }
 
   try {
     // Bound to all interfaces (not just 127.0.0.1) so Chromecast devices on the
     // same local network can fetch proxied/local stream URLs directly.
-    proxyServer = await startProxyServer({ port: proxyPort, host: '0.0.0.0', quiet: true, allowedLocalRoot: getDownloadsRoot() });
+    const proxyEncryptionKey = downloadEncryption.getOrCreateDeviceKey(app.getPath('userData'));
+    proxyServer = await startProxyServer({
+      port: proxyPort,
+      host: '0.0.0.0',
+      quiet: true,
+      allowedLocalRoot: getDownloadsRoot(),
+      encryptionKey: proxyEncryptionKey,
+    });
   } catch (error) {
     console.warn(`Nexora proxy did not start: ${error.message}`);
   }
@@ -1745,6 +2535,11 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   void playbackManager?.stopMpv({ silent: true });
+  void transcodeManager?.destroy();
+  void castTranscodeManager?.destroy();
+  libmpvPrototypeManager?.destroy();
+  libmpvOverlayManager?.destroy();
+  stopNativeAirplayProcess();
   if (proxyServer) {
     proxyServer.close();
   }
@@ -1766,8 +2561,28 @@ app.on('before-quit', () => {
 ipcMain.handle('nexora:cache:get', async () => readCache());
 
 ipcMain.handle('nexora:cache:set', async (_event, nextCache) => {
-  const currentCache = await readCache();
-  return writeCache({ ...currentCache, ...sanitizeCachePayload(nextCache) });
+  return enqueueCatalogWrite(async () => {
+    const currentCache = await readCache();
+    return writeCache({ ...currentCache, ...sanitizeCachePayload(nextCache) });
+  });
+});
+
+ipcMain.handle('nexora:cache:set-playlists', async (_event, playlists) => {
+  // Source refreshes replace only the catalog generation. Do not send the
+  // fully compacted 200+ MB cache back across IPC: callers need completion,
+  // not another renderer-owned catalog clone.
+  const nextPlaylists = Array.isArray(playlists) ? playlists : [];
+  return enqueueCatalogWrite(async () => {
+    const currentCache = await readCache();
+    await writeCache({ ...currentCache, playlists: nextPlaylists });
+    return {
+      ok: true,
+      sourceCount: nextPlaylists.length,
+      itemCount: nextPlaylists.reduce((total, playlist) => (
+        total + (Array.isArray(playlist?.items) ? playlist.items.length : 0)
+      ), 0),
+    };
+  });
 });
 
 ipcMain.handle('nexora:cache:set-settings', async (_event, settings) => {
@@ -1780,28 +2595,21 @@ ipcMain.handle('nexora:cache:set-settings', async (_event, settings) => {
     ...currentSettings,
     ...(isPlainObject(settings) ? settings : {}),
   };
-  await fs.writeFile(getSettingsPath(), JSON.stringify(nextSettings, null, 2));
+  await atomicWrite(getSettingsPath(), JSON.stringify(nextSettings, null, 2));
   return nextSettings;
 });
 
 ipcMain.handle('nexora:cache:set-favorites', async (_event, favorites) => {
-  const currentCache = await readCache();
-  return writeCache({
-    ...currentCache,
-    favorites: Array.isArray(favorites) ? JSON.parse(JSON.stringify(favorites)) : [],
-  });
+  // Watchlist edits are a small slice and must never clone/rewrite the full
+  // production catalog. The sidecar is authoritative just like history.
+  return favoritesStore?.write(Array.isArray(favorites) ? favorites : []) || [];
 });
 
 ipcMain.handle('nexora:cache:set-history', async (_event, history) => {
-  // Continue Watching / progress writes. The heavy read-modify-write of
-  // local-cache.json happens here in the main process, so the renderer never
-  // serializes the full catalog on its UI thread — the renderer only sends the
-  // small history array. Mirrors the favorites channel above.
-  const currentCache = await readCache();
-  return writeCache({
-    ...currentCache,
-    history: Array.isArray(history) ? JSON.parse(JSON.stringify(history)) : [],
-  });
+  // Playback updates every few seconds. Persist only this small protected
+  // slice; reading and rewriting the 200+ MB catalog here caused overlapping
+  // atomic writes, main-process memory pressure, and a reproducible SIGABRT.
+  return historyStore?.write(Array.isArray(history) ? history : []) || [];
 });
 
 ipcMain.handle('nexora:playback:advanced:support', async () => {
@@ -1830,8 +2638,133 @@ ipcMain.handle('nexora:playback:advanced:support', async () => {
   };
 });
 
+ipcMain.handle('nexora:playback:mpv:start', async (_event, payload = {}) => {
+  return playbackManager?.startMpv(payload) || { ok: false, error: 'Playback manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:mpv:stop', async () => {
+  return playbackManager?.stopMpv() || { ok: true };
+});
+
+ipcMain.handle('nexora:playback:mpv:command', async (_event, command) => {
+  return playbackManager?.command(command) || { ok: false, error: 'Playback manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:transcode:start', async (_event, payload = {}) => {
+  return transcodeManager?.start({
+    url: safeHttpUrl(payload.url),
+    headers: sanitizeHeaders(payload.headers),
+    mediaType: safeString(payload.mediaType, 32),
+    startTime: safeNumber(payload.startTime, 0, 0, 86400),
+    audioTrack: safeNumber(payload.audioTrack, 0, 0, 64),
+  }) || { ok: false, error: 'Transcode manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:transcode:stop', async () => {
+  return transcodeManager?.stop() || { ok: true };
+});
+
+ipcMain.handle('nexora:playback:transcode:benchmark-last', async (_event, profileNames = []) => {
+  if (app.isPackaged || process.env.NEXORA_TRANSCODE_BENCHMARK !== 'true') {
+    return { ok: false, error: 'Transcode benchmarking is disabled.' };
+  }
+  const safeProfiles = Array.isArray(profileNames)
+    ? profileNames.map((name) => safeString(name, 48)).filter(Boolean)
+    : [];
+  return transcodeManager?.benchmarkLastSource(safeProfiles)
+    || { ok: false, error: 'Transcode manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:transcode:start-last-profile', async (_event, profileName = '') => {
+  if (app.isPackaged || process.env.NEXORA_TRANSCODE_BENCHMARK !== 'true') {
+    return { ok: false, error: 'Transcode benchmarking is disabled.' };
+  }
+  return transcodeManager?.startLastSourceProfile(safeString(profileName, 48))
+    || { ok: false, error: 'Transcode manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:libmpv-prototype:support', async () => {
+  const support = libmpvPrototypeManager?.getSupport() || { ok: true, enabled: false, available: false, mode: 'disabled' };
+  return { ...support, overlay: libmpvOverlayManager?.getSupport() || { enabled: false, available: false, mode: 'disabled' } };
+});
+
+ipcMain.handle('nexora:playback:libmpv-prototype:probe', async () => {
+  return libmpvPrototypeManager?.probe() || { ok: false, error: 'Prototype manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:libmpv-prototype:attach', async (_event, frame = {}) => {
+  if (!libmpvPrototypeManager) return { ok: false, error: 'Prototype manager unavailable.' };
+  if (libmpvOverlayPrototypeEnabled) {
+    const overlayResult = await libmpvOverlayManager.show(frame);
+    if (!overlayResult.ok) return overlayResult;
+  }
+  return libmpvPrototypeManager.attach(frame, { overlayControls: libmpvOverlayPrototypeEnabled });
+});
+
+ipcMain.handle('nexora:playback:libmpv-prototype:load', async (_event, payload = {}) => {
+  return libmpvPrototypeManager?.load({
+    url: safeHttpUrl(payload.url),
+    startTime: safeNumber(payload.startTime, 0, 0, 86400),
+    headers: sanitizeHeaders(payload.headers),
+  }) || { ok: false, error: 'Prototype manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:libmpv-prototype:frame', async (_event, frame = {}) => {
+  libmpvOverlayManager?.setFrame(frame);
+  return libmpvPrototypeManager?.setFrame(frame) || { ok: false, error: 'Prototype manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:libmpv-prototype:visible', async (_event, visible) => {
+  if (!visible) libmpvOverlayManager?.hide();
+  return libmpvPrototypeManager?.setVisible(Boolean(visible)) || { ok: false, error: 'Prototype manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:libmpv-prototype:command', async (_event, action, value) => {
+  return libmpvPrototypeManager?.command(safeString(action, 32), safeNumber(value, 0, 0, 86400))
+    || { ok: false, error: 'Prototype manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:libmpv-prototype:state', async () => {
+  return libmpvPrototypeManager?.getState() || { available: false, playbackState: 'idle' };
+});
+
+ipcMain.handle('nexora:playback:libmpv-prototype:destroy', async () => {
+  libmpvOverlayManager?.destroy();
+  return libmpvPrototypeManager?.destroy() || { ok: true };
+});
+
+ipcMain.handle('nexora:playback:libmpv-overlay:configure', async (_event, payload = {}) => {
+  if (!libmpvOverlayPrototypeEnabled) return { ok: false, error: 'Overlay prototype is disabled.' };
+  return libmpvOverlayManager?.configure(payload) || { ok: false, error: 'Overlay manager unavailable.' };
+});
+
+ipcMain.handle('nexora:playback:libmpv-overlay:fullscreen', async (_event, enabled) => {
+  if (!libmpvOverlayPrototypeEnabled) return { ok: false, error: 'Overlay prototype is disabled.' };
+  const result = libmpvOverlayManager?.setFullscreen(Boolean(enabled)) || { ok: false, error: 'Overlay manager unavailable.' };
+  if (result.ok) {
+    const bounds = libmpvOverlayManager.bounds;
+    if (bounds) libmpvPrototypeManager?.setFrame(bounds);
+  }
+  return result;
+});
+
+ipcMain.handle('nexora:playback:libmpv-overlay:close', async () => {
+  if (!libmpvOverlayPrototypeEnabled) return { ok: false, error: 'Overlay prototype is disabled.' };
+  if (libmpvOverlayManager?.fullscreen) mainWindow?.setFullScreen(false);
+  libmpvOverlayManager?.destroy();
+  libmpvPrototypeManager?.destroy();
+  mainWindow?.webContents.send('nexora:playback:libmpv-overlay:closed');
+  return { ok: true };
+});
+
+ipcMain.handle('nexora:playback:libmpv-overlay:episode', async (_event, id = '') => {
+  if (!libmpvOverlayPrototypeEnabled) return { ok: false, error: 'Overlay prototype is disabled.' };
+  mainWindow?.webContents.send('nexora:playback:libmpv-overlay:episode', safeString(id, 120));
+  return { ok: true };
+});
+
 ipcMain.handle('nexora:dev-premium-bypass:set', async (_event, enabled) => {
-  devPremiumBypassEnabled = Boolean(enabled);
+  devPremiumBypassEnabled = !app.isPackaged && Boolean(enabled);
   return devPremiumBypassEnabled;
 });
 
@@ -1848,6 +2781,27 @@ ipcMain.handle('nexora:download-cancel', async (_event, mediaId) => {
 
 ipcMain.handle('nexora:downloads:storage', async () => getStorageInfo());
 
+ipcMain.handle('nexora:downloads:inspect', async (_event, filePaths = []) => (
+  (Array.isArray(filePaths) ? filePaths : []).slice(0, 500).map((filePath) => {
+    const resolvedPath = resolveManagedDownloadPath(filePath);
+    if (!resolvedPath) return { exists: false, managed: false };
+    try {
+      const stats = statSync(resolvedPath);
+      return { exists: stats.isFile(), managed: true };
+    } catch {
+      return { exists: false, managed: true };
+    }
+  })
+));
+
+// One-shot: returns the pending "downloads removed due to a security
+// update" notice (if any) and clears it, so it's only ever shown once.
+ipcMain.handle('nexora:downloads:purge-notice', async () => {
+  const notice = pendingDownloadPurgeNotice;
+  pendingDownloadPurgeNotice = null;
+  return notice;
+});
+
 ipcMain.handle('nexora:cast:get-devices', async () => {
   getCastClient();
   return Array.from(castDevicesByName.values()).map((device) => ({
@@ -1857,6 +2811,8 @@ ipcMain.handle('nexora:cast:get-devices', async () => {
   }));
 });
 
+ipcMain.handle('nexora:cast:get-status', async () => castStatusSnapshot);
+
 ipcMain.handle('nexora:cast:scan', async () => {
   getCastClient().update();
   return true;
@@ -1864,7 +2820,6 @@ ipcMain.handle('nexora:cast:scan', async () => {
 
 ipcMain.handle('nexora:cast:play', async (_event, payload = {}) => {
   const deviceId = safeString(payload.deviceId, 512);
-  const castUrl = resolveCastableUrl(payload.url);
   const title = safeString(payload.title, 300);
   const poster = safeHttpUrl(payload.poster);
   // chromecast-api guesses contentType from the URL's file extension when
@@ -1875,57 +2830,173 @@ ipcMain.handle('nexora:cast:play', async (_event, payload = {}) => {
   const contentType = safeString(payload.contentType, 100) || 'application/vnd.apple.mpegurl';
 
   if (!deviceId) return { ok: false, error: 'No Chromecast device selected.' };
-  if (!castUrl) return { ok: false, error: 'This stream cannot be cast (no reachable network address found).' };
 
   const client = getCastClient();
   const device = client.devices.find((candidate) => candidate.name === deviceId) || castDevicesByName.get(deviceId);
   if (!device) return { ok: false, error: 'That Chromecast device is no longer available. Try scanning again.' };
+  const prepared = await prepareCastPlayback(payload, device.host);
+  if (!prepared.ok) return prepared;
+  const castUrl = prepared.url;
+  castTimeOffset = prepared.timeOffset;
+  const castContentType = prepared.transcoded ? 'application/vnd.apple.mpegurl' : contentType;
 
   const media = poster
-    ? { url: castUrl, contentType, cover: { title, url: poster } }
-    : { url: castUrl, contentType };
+    ? { url: castUrl, contentType: castContentType, cover: { title, url: poster } }
+    : { url: castUrl, contentType: castContentType };
 
   return new Promise((resolve) => {
-    device.play(media, (error) => {
+    device.play(media, { startTime: prepared.receiverStartTime }, (error) => {
       if (error) {
+        castTimeOffset = 0;
+        void castTranscodeManager?.stop();
         resolve({ ok: false, error: error.message || 'Failed to start casting.' });
         return;
       }
       activeCastDevice = device;
       activeCastDeviceName = device.friendlyName || device.name;
+      castStatusSnapshot = {
+        active: true,
+        state: 'playing',
+        currentTime: safeNumber(payload.currentTime, 0, 0, 24 * 60 * 60),
+        duration: safeNumber(payload.duration, 0, 0, 24 * 60 * 60),
+        volume: safeNumber(payload.volume, 1, 0, 1),
+        muted: Boolean(payload.muted),
+        deviceId: device.name,
+        deviceName: activeCastDeviceName,
+      };
+      broadcastCastStatus();
       device.removeAllListeners('status');
       device.on('status', (status) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('nexora:cast:status', { deviceId: device.name, deviceName: activeCastDeviceName, ...status });
+        const isIdle = String(status?.playerState || '').toUpperCase() === 'IDLE';
+        const remoteCurrentTime = safeNumber(status?.currentTime, 0, 0, 24 * 60 * 60);
+        castStatusSnapshot = isIdle
+          ? null
+          : {
+            active: true,
+            deviceId: device.name,
+            deviceName: activeCastDeviceName,
+            ...status,
+            state: String(status?.playerState || '').toLowerCase() || castStatusSnapshot?.state || 'playing',
+            currentTime: castTimeOffset + remoteCurrentTime,
+            duration: safeNumber(status?.media?.duration, castStatusSnapshot?.duration || 0, 0, 24 * 60 * 60),
+            volume: safeNumber(status?.volume?.level, castStatusSnapshot?.volume ?? 1, 0, 1),
+            muted: status?.volume?.muted ?? castStatusSnapshot?.muted ?? false,
+          };
+        if (isIdle) {
+          activeCastDevice = null;
+          activeCastDeviceName = '';
+          castTimeOffset = 0;
+          void castTranscodeManager?.stop();
         }
+        broadcastCastStatus();
       });
-      resolve({ ok: true, deviceName: activeCastDeviceName });
+      resolve({ ok: true, status: castStatusSnapshot });
     });
   });
 });
 
 ipcMain.handle('nexora:cast:stop', async () => {
-  if (!activeCastDevice) return { ok: true };
+  if (!activeCastDevice) {
+    castTimeOffset = 0;
+    castStatusSnapshot = null;
+    void castTranscodeManager?.stop();
+    broadcastCastStatus();
+    return { ok: true };
+  }
   return new Promise((resolve) => {
-    activeCastDevice.stop(() => {
+    activeCastDevice.stop((error) => {
+      if (error) {
+        resolve({ ok: false, error: error.message || 'Failed to stop casting.' });
+        return;
+      }
       activeCastDevice = null;
       activeCastDeviceName = '';
+      castTimeOffset = 0;
+      castStatusSnapshot = null;
+      void castTranscodeManager?.stop();
+      broadcastCastStatus();
       resolve({ ok: true });
     });
   });
 });
 
 ipcMain.handle('nexora:cast:pause', async () => {
-  if (!activeCastDevice) return { ok: false };
-  return new Promise((resolve) => activeCastDevice.pause(() => resolve({ ok: true })));
+  if (!activeCastDevice) return { ok: false, error: 'No active Chromecast session.' };
+  return new Promise((resolve) => activeCastDevice.pause((error) => {
+    if (error) {
+      resolve({ ok: false, error: error.message || 'Failed to pause casting.' });
+      return;
+    }
+    castStatusSnapshot = { ...castStatusSnapshot, active: true, state: 'paused' };
+    broadcastCastStatus();
+    resolve({ ok: true, status: castStatusSnapshot });
+  }));
 });
 
 ipcMain.handle('nexora:cast:resume', async () => {
-  if (!activeCastDevice) return { ok: false };
-  return new Promise((resolve) => activeCastDevice.resume(() => resolve({ ok: true })));
+  if (!activeCastDevice) return { ok: false, error: 'No active Chromecast session.' };
+  return new Promise((resolve) => activeCastDevice.resume((error) => {
+    if (error) {
+      resolve({ ok: false, error: error.message || 'Failed to resume casting.' });
+      return;
+    }
+    castStatusSnapshot = { ...castStatusSnapshot, active: true, state: 'playing' };
+    broadcastCastStatus();
+    resolve({ ok: true, status: castStatusSnapshot });
+  }));
+});
+
+ipcMain.handle('nexora:cast:seek', async (_event, seconds) => {
+  if (!activeCastDevice) return { ok: false, error: 'No active Chromecast session.' };
+  const logicalTime = safeNumber(seconds, 0, 0, 24 * 60 * 60);
+  const receiverTime = Math.max(0, logicalTime - castTimeOffset);
+  return new Promise((resolve) => activeCastDevice.seekTo(receiverTime, (error) => {
+    if (error) return resolve({ ok: false, error: error.message || 'Failed to seek while casting.' });
+    castStatusSnapshot = { ...castStatusSnapshot, active: true, currentTime: logicalTime };
+    broadcastCastStatus();
+    resolve({ ok: true, status: castStatusSnapshot });
+  }));
+});
+
+ipcMain.handle('nexora:cast:skip', async (_event, seconds) => {
+  const currentTime = safeNumber(castStatusSnapshot?.currentTime, 0, 0, 24 * 60 * 60);
+  const delta = safeNumber(seconds, 0, -3600, 3600);
+  if (!activeCastDevice) return { ok: false, error: 'No active Chromecast session.' };
+  const logicalTime = Math.max(0, currentTime + delta);
+  const receiverTime = Math.max(0, logicalTime - castTimeOffset);
+  return new Promise((resolve) => activeCastDevice.seekTo(receiverTime, (error) => {
+    if (error) return resolve({ ok: false, error: error.message || 'Failed to skip while casting.' });
+    castStatusSnapshot = { ...castStatusSnapshot, active: true, currentTime: logicalTime };
+    broadcastCastStatus();
+    resolve({ ok: true, status: castStatusSnapshot });
+  }));
+});
+
+ipcMain.handle('nexora:cast:volume', async (_event, volume) => {
+  if (!activeCastDevice) return { ok: false, error: 'No active Chromecast session.' };
+  const level = safeNumber(volume, 1, 0, 1);
+  return new Promise((resolve) => activeCastDevice.setVolume(level, (error) => {
+    if (error) return resolve({ ok: false, error: error.message || 'Failed to change cast volume.' });
+    castStatusSnapshot = { ...castStatusSnapshot, active: true, volume: level, muted: level === 0 };
+    broadcastCastStatus();
+    resolve({ ok: true, status: castStatusSnapshot });
+  }));
+});
+
+ipcMain.handle('nexora:cast:muted', async (_event, muted) => {
+  if (!activeCastDevice) return { ok: false, error: 'No active Chromecast session.' };
+  const nextMuted = Boolean(muted);
+  return new Promise((resolve) => activeCastDevice.setMuted(nextMuted, (error) => {
+    if (error) return resolve({ ok: false, error: error.message || 'Failed to mute the cast session.' });
+    castStatusSnapshot = { ...castStatusSnapshot, active: true, muted: nextMuted };
+    broadcastCastStatus();
+    resolve({ ok: true, status: castStatusSnapshot });
+  }));
 });
 
 ipcMain.handle('nexora:airplay:get-devices', async () => scanAirplayDevices());
+
+ipcMain.handle('nexora:airplay:get-status', async () => airplayStatusSnapshot);
 
 ipcMain.handle('nexora:airplay:scan', async () => {
   scanAirplayDevices();
@@ -1936,7 +3007,110 @@ ipcMain.handle('nexora:airplay:play', async (_event, payload = {}) => {
   const deviceId = safeString(payload.deviceId, 512);
   const device = airplayDevicesById.get(deviceId);
   if (!device) return { ok: false, error: 'That AirPlay device is no longer available. Try scanning again.' };
-  return postAirplayPlay(device, payload.url);
+  const prepared = await prepareCastPlayback(payload, device.host, { airplay: true });
+  if (!prepared.ok) return prepared;
+  airplayTimeOffset = prepared.timeOffset;
+  const result = await postAirplayPlay(device, prepared.url);
+  if (!result.ok) return result;
+  activeAirplayDevice = device;
+  activeAirplaySessionId = result.sessionId;
+  airplayStatusSnapshot = {
+    active: true,
+    state: 'playing',
+    deviceId: device.id,
+    deviceName: device.name,
+  };
+  broadcastAirplayStatus();
+  return { ok: true, status: airplayStatusSnapshot };
+});
+
+ipcMain.handle('nexora:airplay:native:open', async (_event, payload = {}) => startNativeAirplay(payload));
+
+ipcMain.handle('nexora:airplay:stop', async () => {
+  if (nativeAirplayProcess) {
+    stopNativeAirplayProcess();
+    airplayStatusSnapshot = null;
+    airplayTimeOffset = 0;
+    void castTranscodeManager?.stop();
+    broadcastAirplayStatus();
+    return { ok: true };
+  }
+  if (!activeAirplayDevice) {
+    airplayTimeOffset = 0;
+    airplayStatusSnapshot = null;
+    void castTranscodeManager?.stop();
+    broadcastAirplayStatus();
+    return { ok: true };
+  }
+  const result = await postAirplayControl(activeAirplayDevice, 'stop', activeAirplaySessionId);
+  if (!result.ok) return result;
+  activeAirplayDevice = null;
+  activeAirplaySessionId = '';
+  airplayTimeOffset = 0;
+  airplayStatusSnapshot = null;
+  void castTranscodeManager?.stop();
+  broadcastAirplayStatus();
+  return { ok: true };
+});
+
+ipcMain.handle('nexora:airplay:pause', async () => {
+  if (nativeAirplayProcess) {
+    if (!sendNativeAirplayCommand('pause')) return { ok: false, error: 'Native AirPlay is not responding.' };
+    airplayStatusSnapshot = { ...airplayStatusSnapshot, active: true, state: 'paused' };
+    broadcastAirplayStatus();
+    return { ok: true, status: airplayStatusSnapshot };
+  }
+  if (!activeAirplayDevice) return { ok: false, error: 'No active AirPlay session.' };
+  const result = await postAirplayControl(activeAirplayDevice, 'pause', activeAirplaySessionId);
+  if (!result.ok) return result;
+  airplayStatusSnapshot = { ...airplayStatusSnapshot, active: true, state: 'paused' };
+  broadcastAirplayStatus();
+  return { ok: true, status: airplayStatusSnapshot };
+});
+
+ipcMain.handle('nexora:airplay:resume', async () => {
+  if (nativeAirplayProcess) {
+    if (!sendNativeAirplayCommand('resume')) return { ok: false, error: 'Native AirPlay is not responding.' };
+    airplayStatusSnapshot = { ...airplayStatusSnapshot, active: true, state: 'playing' };
+    broadcastAirplayStatus();
+    return { ok: true, status: airplayStatusSnapshot };
+  }
+  if (!activeAirplayDevice) return { ok: false, error: 'No active AirPlay session.' };
+  const result = await postAirplayControl(activeAirplayDevice, 'resume', activeAirplaySessionId);
+  if (!result.ok) return result;
+  airplayStatusSnapshot = { ...airplayStatusSnapshot, active: true, state: 'playing' };
+  broadcastAirplayStatus();
+  return { ok: true, status: airplayStatusSnapshot };
+});
+
+ipcMain.handle('nexora:airplay:seek', async (_event, seconds) => {
+  if (!nativeAirplayProcess) return { ok: false, error: 'No active native AirPlay session.' };
+  const position = safeNumber(seconds, 0, 0, 24 * 60 * 60);
+  const receiverPosition = Math.max(0, position - airplayTimeOffset);
+  if (!sendNativeAirplayCommand(`seek:${receiverPosition}`)) return { ok: false, error: 'Native AirPlay is not responding.' };
+  airplayStatusSnapshot = { ...airplayStatusSnapshot, currentTime: position };
+  broadcastAirplayStatus();
+  return { ok: true, status: airplayStatusSnapshot };
+});
+
+ipcMain.handle('nexora:airplay:skip', async (_event, seconds) => {
+  if (!nativeAirplayProcess) return { ok: false, error: 'No active native AirPlay session.' };
+  const delta = safeNumber(seconds, 0, -3600, 3600);
+  if (!sendNativeAirplayCommand(`skip:${delta}`)) return { ok: false, error: 'Native AirPlay is not responding.' };
+  return { ok: true };
+});
+
+ipcMain.handle('nexora:airplay:volume', async (_event, volume) => {
+  if (!nativeAirplayProcess) return { ok: false, error: 'No active native AirPlay session.' };
+  const level = safeNumber(volume, 1, 0, 1);
+  if (!sendNativeAirplayCommand(`volume:${level}`)) return { ok: false, error: 'Native AirPlay is not responding.' };
+  return { ok: true };
+});
+
+ipcMain.handle('nexora:airplay:muted', async (_event, muted) => {
+  if (!nativeAirplayProcess) return { ok: false, error: 'No active native AirPlay session.' };
+  if (!sendNativeAirplayCommand(`muted:${Boolean(muted)}`)) return { ok: false, error: 'Native AirPlay is not responding.' };
+  return { ok: true };
 });
 
 ipcMain.handle('nexora:get-log-path', async () => {
@@ -1961,14 +3135,18 @@ ipcMain.handle('nexora:reveal-path', async (_event, filePath) => {
 });
 
 ipcMain.handle('nexora:delete-download-file', async (_event, filePath) => {
-  const safePath = safeString(filePath, 4096);
-  if (!safePath) return { ok: true };
+  const resolvedPath = resolveManagedDownloadPath(filePath);
+  if (!resolvedPath) return { ok: false, error: 'That download path is outside Nexora storage.' };
   try {
-    const targetPath = existsSync(safePath) && statSync(safePath).isDirectory()
-      ? safePath
-      : path.dirname(safePath);
+    const downloadsRoot = path.resolve(getDownloadsRoot());
+    const targetPath = existsSync(resolvedPath) && statSync(resolvedPath).isDirectory()
+      ? resolvedPath
+      : path.dirname(resolvedPath);
+    if (targetPath === downloadsRoot || path.dirname(targetPath) !== downloadsRoot) {
+      return { ok: false, error: 'That download is not stored in a managed item directory.' };
+    }
     if (shell.trashItem) {
-      await shell.trashItem(targetPath);
+      if (existsSync(targetPath)) await shell.trashItem(targetPath);
     } else if (existsSync(targetPath)) {
       const stats = statSync(targetPath);
       if (stats.isDirectory()) {
@@ -1985,23 +3163,112 @@ ipcMain.handle('nexora:delete-download-file', async (_event, filePath) => {
 
 ipcMain.handle('nexora:updates:state', async () => updateState);
 
-ipcMain.handle('nexora:updates:check', async () => {
-  if (!app.isPackaged) {
-    return publishUpdateStatus({
-      status: 'disabled',
-      message: 'App updates are available after Nexora is packaged and published.',
+function hasPackagedUpdateManifest() {
+  return app.isPackaged && existsSync(path.join(process.resourcesPath, 'app-update.yml'));
+}
+
+function publishUpdaterUnavailable() {
+  return publishUpdateStatus({
+    status: 'disabled',
+    message: 'Updates are not configured for this package.',
+  });
+}
+
+function getSafeUpdaterFailureMessage(stageLabel, error) {
+  const detail = String(error?.message || '').toLowerCase();
+  if (/code signature|codesign|did not pass validation/.test(detail)) {
+    return "Update downloaded, but couldn't install automatically. Please download the latest version manually.";
+  }
+  if (/404|not found|enotfound|enetwork|econn|timeout|network|latest-[a-z]+\\.yml/.test(detail)) {
+    return `${stageLabel}. The update service is unavailable right now.`;
+  }
+  return `${stageLabel}. Please try again later.`;
+}
+
+async function fetchGithubReleases() {
+  if (!GITHUB_RELEASE_OWNER || !GITHUB_RELEASE_REPO) {
+    const error = new Error('Nexora GitHub release repository is not configured.');
+    error.code = 'GITHUB_REPOSITORY_MISSING';
+    throw error;
+  }
+
+  const controller = new globalThis.AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  const endpoint = `https://api.github.com/repos/${encodeURIComponent(GITHUB_RELEASE_OWNER)}/${encodeURIComponent(GITHUB_RELEASE_REPO)}/releases?per_page=30`;
+  try {
+    const response = await fetch(endpoint, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `Nexora/${app.getVersion()}`,
+      },
+      signal: controller.signal,
     });
+    if (!response.ok) {
+      const error = new Error(`GitHub release lookup returned ${response.status}.`);
+      error.status = response.status;
+      throw error;
+    }
+    const releases = await response.json();
+    return Array.isArray(releases) ? releases : [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function getGithubCheckFailureMessage(error) {
+  if (error?.code === 'GITHUB_REPOSITORY_MISSING') {
+    return 'Nexora update checking is not configured for this build.';
+  }
+  return 'Unable to check for updates right now. Please try again later.';
+}
+
+ipcMain.handle('nexora:updates:check', async () => {
+  if (githubUpdateCheckPromise) return githubUpdateCheckPromise;
+  githubUpdateCheckPromise = (async () => {
+    latestGithubUpdate = null;
+    publishUpdateStatus({
+      status: 'checking',
+      message: `Checking GitHub for Nexora updates...`,
+    });
+    try {
+      const releases = await fetchGithubReleases();
+      const result = selectLatestGithubRelease(releases, {
+        currentVersion: app.getVersion(),
+        platform: process.platform,
+        architecture: process.arch,
+        owner: GITHUB_RELEASE_OWNER,
+        repo: GITHUB_RELEASE_REPO,
+      });
+      if (result.status === 'available') latestGithubUpdate = result;
+      return publishUpdateStatus(result);
+    } catch (error) {
+      latestGithubUpdate = null;
+      return publishUpdateStatus({
+        status: 'error',
+        message: getGithubCheckFailureMessage(error),
+      });
+    }
+  })().finally(() => {
+    githubUpdateCheckPromise = null;
+  });
+  return githubUpdateCheckPromise;
+});
+
+ipcMain.handle('nexora:updates:open-download', async () => {
+  const update = latestGithubUpdate;
+  const url = update?.downloadUrl || update?.releaseUrl || '';
+  if (!update || !isApprovedGithubUrl(url, {
+    owner: GITHUB_RELEASE_OWNER,
+    repo: GITHUB_RELEASE_REPO,
+  })) {
+    return { ok: false, error: 'No verified Nexora download is available.' };
   }
 
   try {
-    publishUpdateStatus({ status: 'checking', message: 'Checking for updates...' });
-    await autoUpdater.checkForUpdates();
-    return updateState;
-  } catch (error) {
-    return publishUpdateStatus({
-      status: 'error',
-      message: `Update check failed: ${error.message}`,
-    });
+    await shell.openExternal(url);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Nexora could not open the download page.' };
   }
 });
 
@@ -2012,6 +3279,7 @@ ipcMain.handle('nexora:updates:download', async () => {
       message: 'App updates are available after Nexora is packaged and published.',
     });
   }
+  if (!hasPackagedUpdateManifest()) return publishUpdaterUnavailable();
 
   try {
     publishUpdateStatus({ status: 'downloading', progress: 0, message: 'Downloading update...' });
@@ -2020,7 +3288,7 @@ ipcMain.handle('nexora:updates:download', async () => {
   } catch (error) {
     return publishUpdateStatus({
       status: 'error',
-      message: `Update download failed: ${error.message}`,
+      message: getSafeUpdaterFailureMessage('Update download failed', error),
     });
   }
 });
@@ -2033,7 +3301,17 @@ ipcMain.handle('nexora:updates:install', async () => {
     });
   }
 
-  autoUpdater.quitAndInstall(false, true);
+  currentUpdateStage = 'installing';
+  console.log('Nexora: starting update install (quitAndInstall)...');
+  try {
+    autoUpdater.quitAndInstall(false, true);
+  } catch (error) {
+    console.error('Nexora update install threw synchronously:', error && error.stack || error);
+    return publishUpdateStatus({
+      status: 'error',
+      message: `Update install failed: ${error.message}`,
+    });
+  }
   return updateState;
 });
 
@@ -2050,12 +3328,9 @@ ipcMain.handle('nexora:proxy-url', async (_event, url, options = {}) => {
 });
 
 ipcMain.handle('nexora:local-playback-url', async (_event, filePath) => {
-  const safePath = safeString(filePath, 4096);
-  if (!safePath) return '';
-  const downloadsRoot = getDownloadsRoot();
-  const resolvedPath = path.resolve(downloadsRoot, safePath);
-  const isInsideDownloads = resolvedPath === downloadsRoot || resolvedPath.startsWith(`${downloadsRoot}${path.sep}`);
-  if (!isInsideDownloads) return '';
+  const resolvedPath = resolveManagedDownloadPath(filePath);
+  if (!resolvedPath || !existsSync(resolvedPath) || !statSync(resolvedPath).isFile()) return '';
+  const downloadsRoot = path.resolve(getDownloadsRoot());
   const relativePath = path.relative(downloadsRoot, resolvedPath);
   return `http://127.0.0.1:${proxyPort}/local?path=${encodeURIComponent(relativePath)}`;
 });
@@ -2066,3 +3341,13 @@ ipcMain.handle('nexora:app-info', async () => ({
   platform: process.platform,
   proxyPort,
 }));
+
+ipcMain.handle('nexora:relaunch-app', async () => {
+  if (relaunchRequested) return { ok: true };
+  relaunchRequested = true;
+  app.relaunch();
+  // Use the normal quit lifecycle so playback, transcode, proxy and native
+  // helper cleanup registered in before-quit still runs before relaunch.
+  process.nextTick(() => app.quit());
+  return { ok: true };
+});

@@ -14,7 +14,10 @@ const path = require('node:path');
 
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
-const ALLOWLISTED_KEYS = ['NEXORA_CHECKOUT_ENDPOINT_URL'];
+const ALLOWLISTED_KEYS = [
+  'NEXORA_CHECKOUT_ENDPOINT_URL',
+  'NEXORA_CUSTOMER_PORTAL_ENDPOINT_URL',
+];
 
 const values = Object.fromEntries(
   ALLOWLISTED_KEYS.map((key) => [key, process.env[key] || '']),

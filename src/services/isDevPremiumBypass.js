@@ -2,7 +2,7 @@ const DEV_PREMIUM_STORAGE_KEY = 'nexora:dev-premium-bypass';
 
 function getLocalOverride() {
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
+    if (import.meta.env.DEV && typeof window !== 'undefined' && window.localStorage) {
       return window.localStorage.getItem(DEV_PREMIUM_STORAGE_KEY) === 'true';
     }
   } catch {
@@ -13,7 +13,7 @@ function getLocalOverride() {
 
 export function setDevPremiumBypassEnabled(enabled) {
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
+    if (import.meta.env.DEV && typeof window !== 'undefined' && window.localStorage) {
       if (enabled) {
         window.localStorage.setItem(DEV_PREMIUM_STORAGE_KEY, 'true');
       } else {
@@ -29,7 +29,7 @@ export function setDevPremiumBypassEnabled(enabled) {
   // The Electron main process runs IPC-backed checks (downloads, Nexora Player
   // support) that can't read the renderer's localStorage, so it needs to be
   // told about this toggle directly or it keeps rejecting the bypassed action.
-  pushDevPremiumBypassToMain(enabled);
+  pushDevPremiumBypassToMain(import.meta.env.DEV && enabled);
 }
 
 function pushDevPremiumBypassToMain(enabled) {
@@ -49,19 +49,10 @@ export function syncDevPremiumBypassToMain() {
 }
 
 // Central helper for the development-only Nexora Premium bypass (renderer).
-// The localStorage override is checked regardless of DEV/packaged build: the
-// "Force Dev Plus" toggle in Account settings is only ever rendered when
-// import.meta.env.DEV is true, so a real end user in a shipped build has no
-// UI path to set nexora:dev-premium-bypass in the first place — only a
-// developer manually setting it (e.g. via DevTools on a packaged test build)
-// can reach this. Gating the *check* itself behind DEV as well meant the flag
-// silently did nothing once packaged, which is what previously made this
-// bypass (and therefore the paywalled Download button) appear broken in any
-// `npm run dist:mac` build.
 export function isDevPremiumBypassEnabled() {
   try {
-    if (getLocalOverride()) return true;
-    if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.DEV) {
+    if (import.meta.env.DEV) {
+      if (getLocalOverride()) return true;
       return import.meta.env.VITE_NEXORA_DEV_PREMIUM === 'true';
     }
   } catch {

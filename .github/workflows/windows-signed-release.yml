@@ -1,0 +1,68 @@
+name: Windows signed release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload artifacts to the Nexora-releases repository
+        required: true
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-sign-verify:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      NEXORA_WINDOWS_SIGNING_ENDPOINT: ${{ vars.NEXORA_WINDOWS_SIGNING_ENDPOINT }}
+      NEXORA_WINDOWS_SIGNING_ACCOUNT: ${{ vars.NEXORA_WINDOWS_SIGNING_ACCOUNT }}
+      NEXORA_WINDOWS_CERTIFICATE_PROFILE: ${{ vars.NEXORA_WINDOWS_CERTIFICATE_PROFILE }}
+      NEXORA_WINDOWS_PUBLISHER: ${{ vars.NEXORA_WINDOWS_PUBLISHER }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build, sign, and verify Windows release
+        run: npm run dist:win:signed
+
+      - name: Upload verified workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-windows-x64-signed
+          path: |
+            release/Nexora-*-windows-x64-nsis.exe
+            release/Nexora-*-windows-x64-portable.exe
+          if-no-files-found: error
+
+      - name: Publish verified executables
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_GH_TOKEN }}
+        run: |
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          $tag = "v$version"
+          gh release view $tag --repo mpatsalide-code/Nexora-releases 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo mpatsalide-code/Nexora-releases --title "Nexora $tag" --notes "Signed Nexora desktop release."
+          }
+          gh release upload $tag release/Nexora-*-windows-x64-*.exe --repo mpatsalide-code/Nexora-releases --clobber

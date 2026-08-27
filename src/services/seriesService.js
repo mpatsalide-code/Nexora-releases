@@ -94,6 +94,7 @@ const PROVIDER_PREFIXES = [
   'HBO MAX',
   'DISNEY',
   'DISNEY+',
+  'D+',
   'PRIME',
   'PRIME VIDEO',
   'AMAZON',
@@ -103,6 +104,7 @@ const PROVIDER_PREFIXES = [
   'PARAMOUNT+',
   'HULU',
   'MAX',
+  'AR-SUBS',
 ];
 
 const CATEGORY_ORDER = [
@@ -544,14 +546,171 @@ function getProviderKey(value) {
 function getVersionKey(item, rawTitle, language, fallback) {
   const providerKey = getProviderKey(rawTitle || item?.metadata?.rawTitle || item?.title || item?.seriesTitle);
   if (providerKey) return `${language.code || 'ORIGINAL'}:${providerKey}`;
+  const providerSeriesId = getProviderSeriesId(item);
+  if (providerSeriesId) return `${language.code || 'ORIGINAL'}:provider-${providerSeriesId}`;
   return language.code || String(item?.id || item?.streamUrl || fallback || 'ORIGINAL');
 }
 
+function toEpisodeNumber(value, { allowZero = false } = {}) {
+  if (value === undefined || value === null || String(value).trim() === '') return null;
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < 0 || (!allowZero && number === 0)) return null;
+  return number;
+}
+
+const SERIES_EPISODE_PATTERNS = [
+  /^(?<series>.+?)[\s._-]+s(?<season>\d{1,2})\s*e(?<episode>\d{1,3})(?:[\s._-]+(?<episodeTitle>.*))?$/i,
+  /^(?<series>.+?)[\s._-]+(?<season>\d{1,2})x(?<episode>\d{1,3})(?:[\s._-]+(?<episodeTitle>.*))?$/i,
+  /^(?<series>.+?)[\s._-]+season\s*(?<season>\d{1,2})[\s._-]+episode\s*(?<episode>\d{1,3})(?:[\s._-]+(?<episodeTitle>.*))?$/i,
+];
+
+function getProviderSeriesId(item) {
+  const metadata = item?.metadata || {};
+  const value = (
+    metadata.providerSeriesId ||
+    metadata.xtreamSeriesId ||
+    (metadata.xtreamType === 'series' ? metadata.xtreamId : '') ||
+    item?.providerSeriesId ||
+    ''
+  );
+  return String(value || '').trim();
+}
+
+function getProviderEpisodeId(item) {
+  const metadata = item?.metadata || {};
+  return String(
+    metadata.providerEpisodeId ||
+    metadata.xtreamEpisodeId ||
+    item?.providerEpisodeId ||
+    '',
+  ).trim();
+}
+
+export function parseSeriesEpisodeIdentity(item = {}) {
+  const rawTitle = typeof item === 'string'
+    ? item
+    : getRawTitle(item, item.title || item.name || item.episodeTitle || '');
+  const title = String(rawTitle || '').replace(/\s+/g, ' ').trim();
+  const explicitSeason = toEpisodeNumber(
+    typeof item === 'string' ? null : item.seasonNumber ?? item.season ?? item.metadata?.seasonNumber ?? item.metadata?.season,
+    { allowZero: true },
+  );
+  const explicitEpisode = toEpisodeNumber(
+    typeof item === 'string' ? null : item.episodeNumber ?? item.episode ?? item.metadata?.episodeNumber ?? item.metadata?.episode,
+    { allowZero: true },
+  );
+  const patternMatch = SERIES_EPISODE_PATTERNS
+    .map((pattern) => title.match(pattern))
+    .find(Boolean);
+  const seasonNumber = explicitSeason ?? toEpisodeNumber(patternMatch?.groups?.season, { allowZero: true });
+  const episodeNumber = explicitEpisode ?? toEpisodeNumber(patternMatch?.groups?.episode, { allowZero: true });
+  const seriesTitle = cleanSeriesTitle(
+    typeof item === 'string'
+      ? patternMatch?.groups?.series || title
+      : item.seriesTitle || item.metadata?.providerApiTitle || patternMatch?.groups?.series || item.title || title,
+  );
+  const explicitEpisodeTitle = typeof item === 'string' ? '' : item.episodeTitle || item.metadata?.episodeTitle || '';
+  const parsedEpisodeTitle = patternMatch?.groups?.episodeTitle
+    ? cleanMediaTitle(patternMatch.groups.episodeTitle)
+    : '';
+  const normalizedExplicitTitle = explicitEpisodeTitle
+    ? cleanMediaTitle(explicitEpisodeTitle)
+    : '';
+  const hasReliableEpisodeIdentity = seasonNumber !== null && episodeNumber !== null;
+  const episodeTitle = (
+    normalizedExplicitTitle &&
+    !SERIES_EPISODE_PATTERNS.some((pattern) => pattern.test(normalizedExplicitTitle))
+      ? normalizedExplicitTitle
+      : parsedEpisodeTitle
+  ) || (hasReliableEpisodeIdentity ? `Episode ${episodeNumber}` : cleanMediaTitle(typeof item === 'string' ? title : item?.title || title));
+
+  return {
+    providerSeriesId: getProviderSeriesId(typeof item === 'string' ? {} : item),
+    providerEpisodeId: getProviderEpisodeId(typeof item === 'string' ? {} : item),
+    seriesTitle: seriesTitle || cleanMediaTitle(title),
+    seasonNumber,
+    episodeNumber,
+    episodeTitle,
+    hasReliableEpisodeIdentity,
+    identitySource: getProviderSeriesId(typeof item === 'string' ? {} : item)
+      ? 'provider-id'
+      : hasReliableEpisodeIdentity
+        ? 'explicit-or-title'
+        : 'unresolved',
+  };
+}
+
+export function getSeriesTextDirection(value) {
+  return /[\u0590-\u08ff]/u.test(String(value || '')) ? 'rtl' : 'ltr';
+}
+
+function getSeriesSourceKey(item) {
+  const metadata = item?.metadata || {};
+  return slugify(
+    metadata.provider ||
+    metadata.xtream?.serverUrl ||
+    item?.sourceUrl ||
+    'catalog',
+  ) || 'catalog';
+}
+
+function getSeriesGroupIdentity(item, rawSeriesTitle, rawVersionTitle) {
+  const providerSeriesId = getProviderSeriesId(item);
+  const titleKey = normalizeMediaKey(rawSeriesTitle);
+  const sourceKey = getSeriesSourceKey(item);
+  const hasVersionSignal = Boolean(getLanguagePrefix(rawVersionTitle) || getProviderKey(rawVersionTitle));
+
+  // A provider Series ID remains attached to each version and is used for
+  // episode lookup. When the provider also supplies an explicit language or
+  // edition marker, the canonical title plus that metadata is a sufficiently
+  // strong relationship signal to present one show with real alternate
+  // versions. Unmarked provider IDs stay separate.
+  if (providerSeriesId && titleKey && hasVersionSignal) {
+    return {
+      key: `family:${sourceKey}:${titleKey}`,
+      seriesId: slugify(titleKey),
+      providerSeriesId,
+      confidence: 'provider-id-with-version-metadata',
+    };
+  }
+
+  if (providerSeriesId) {
+    return {
+      key: `provider:${sourceKey}:${providerSeriesId}`,
+      seriesId: `provider-${slugify(sourceKey)}-${slugify(providerSeriesId)}`,
+      providerSeriesId,
+      confidence: 'provider-id',
+    };
+  }
+
+  // For imported M3U-style records with no provider identity, an explicit
+  // language/provider marker can support a family grouping.
+  if (titleKey && hasVersionSignal) {
+    return {
+      key: `family:${sourceKey}:${titleKey}`,
+      seriesId: slugify(titleKey),
+      providerSeriesId: '',
+      confidence: 'metadata-version',
+    };
+  }
+
+  return {
+    key: `title:${sourceKey}:${titleKey || slugify(rawSeriesTitle)}`,
+    seriesId: slugify(titleKey || rawSeriesTitle) || 'untitled-series',
+    providerSeriesId: '',
+    confidence: titleKey ? 'title-fallback' : 'unresolved',
+  };
+}
+
 function episodeSort(a, b) {
+  const aSeason = Number.isInteger(a.seasonNumber) ? a.seasonNumber : Number.POSITIVE_INFINITY;
+  const bSeason = Number.isInteger(b.seasonNumber) ? b.seasonNumber : Number.POSITIVE_INFINITY;
+  const aEpisode = Number.isInteger(a.episodeNumber) ? a.episodeNumber : Number.POSITIVE_INFINITY;
+  const bEpisode = Number.isInteger(b.episodeNumber) ? b.episodeNumber : Number.POSITIVE_INFINITY;
   return (
-    (a.seasonNumber || 1) - (b.seasonNumber || 1) ||
-    (a.episodeNumber || 1) - (b.episodeNumber || 1) ||
-    a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })
+    aSeason - bSeason ||
+    aEpisode - bEpisode ||
+    String(a.episodeTitle || a.title || '').localeCompare(String(b.episodeTitle || b.title || ''), undefined, { sensitivity: 'base' })
   );
 }
 
@@ -785,19 +944,24 @@ export function groupSeriesShows(seriesItems) {
 
   for (const item of seriesItems) {
     const rawVersionTitle = getVersionTitleCandidate(item, getRawTitle(item, item.seriesTitle || item.title));
-    const rawSeriesTitle = getCleanTitleCandidate(item, rawVersionTitle);
+    const parsedEpisodeIdentity = item.streamUrl ? parseSeriesEpisodeIdentity(item) : null;
+    const parsedSeriesTitle = parsedEpisodeIdentity?.hasReliableEpisodeIdentity
+      ? parsedEpisodeIdentity.seriesTitle
+      : '';
+    const rawSeriesTitle = parsedSeriesTitle || getCleanTitleCandidate(item, rawVersionTitle);
     const seriesTitle = cleanSeriesTitle(rawSeriesTitle);
-    const seriesKey = slugify(normalizeMediaKey(rawSeriesTitle) || seriesTitle) || item.seriesId || slugify(rawSeriesTitle);
+    const groupIdentity = getSeriesGroupIdentity(item, rawSeriesTitle, rawVersionTitle);
+    const seriesKey = groupIdentity.key;
     const language = getMediaLanguage(item, rawVersionTitle || rawSeriesTitle);
     const rawCategory = item.category || item.groupTitle || item.subtitle || item.metadata?.groupTitle || item.metadata?.genre || '';
     const displayCategory = getCleanCategory(rawCategory, 'Recommended');
     const current = groups.get(seriesKey) || {
-      id: seriesKey,
+      id: groupIdentity.seriesId,
       title: seriesTitle,
       displayTitle: seriesTitle,
       cleanTitle: seriesTitle,
       rawTitle: seriesTitle,
-      seriesId: seriesKey,
+      seriesId: groupIdentity.seriesId,
       seriesTitle,
       subtitle: 'Series',
       type: 'series',
@@ -811,6 +975,9 @@ export function groupSeriesShows(seriesItems) {
       metadata: {
         ...(item.metadata || {}),
         groupedSeries: true,
+        seriesIdentityConfidence: groupIdentity.confidence,
+        providerSeriesId: groupIdentity.providerSeriesId,
+        providerSeriesIds: groupIdentity.providerSeriesId ? [groupIdentity.providerSeriesId] : [],
         rawCategory,
         displayCategory,
         cleanTitle: seriesTitle,
@@ -822,6 +989,10 @@ export function groupSeriesShows(seriesItems) {
       versions: [],
       _versionMap: new Map(),
     };
+
+    if (groupIdentity.providerSeriesId && !current.metadata.providerSeriesIds.includes(groupIdentity.providerSeriesId)) {
+      current.metadata.providerSeriesIds.push(groupIdentity.providerSeriesId);
+    }
 
     if (!current.coverUrl && getArtwork(item)) {
       current.logoUrl = getArtwork(item);
@@ -835,11 +1006,12 @@ export function groupSeriesShows(seriesItems) {
       id: item.id || versionKey,
       title: seriesTitle,
       rawTitle: rawSeriesTitle,
-      seriesId: seriesKey,
+      seriesId: groupIdentity.seriesId,
       seriesTitle,
       type: 'series',
       streamUrl: '',
       episodes: [],
+      providerSeriesId: groupIdentity.providerSeriesId,
     };
 
     if (!getArtwork(version) && getArtwork(item)) {
@@ -849,22 +1021,30 @@ export function groupSeriesShows(seriesItems) {
     }
 
     if (item.streamUrl) {
+      const episodeIdentity = parseSeriesEpisodeIdentity(item);
       const episode = {
         ...item,
         title: item.episodeTitle || item.title,
-        subtitle: `Season ${item.seasonNumber || 1}, Episode ${item.episodeNumber || current.episodes.length + 1}`,
-        seasonNumber: item.seasonNumber || 1,
-        episodeNumber: item.episodeNumber || current.episodes.length + 1,
-        episodeTitle: item.episodeTitle || item.title,
-        seriesId: seriesKey,
+        subtitle: episodeIdentity.hasReliableEpisodeIdentity
+          ? `Season ${episodeIdentity.seasonNumber}, Episode ${episodeIdentity.episodeNumber}`
+          : 'Episode metadata unavailable',
+        seasonNumber: episodeIdentity.seasonNumber,
+        episodeNumber: episodeIdentity.episodeNumber,
+        episodeTitle: episodeIdentity.episodeTitle,
+        seriesId: groupIdentity.seriesId,
         seriesTitle,
         languageCode: language.code,
         languageName: language.name,
+        providerSeriesId: episodeIdentity.providerSeriesId || groupIdentity.providerSeriesId,
+        providerEpisodeId: episodeIdentity.providerEpisodeId,
         metadata: {
           ...(item.metadata || {}),
           languageCode: language.code,
           languageName: language.name,
           rawVersionTitle: rawSeriesTitle,
+          providerSeriesId: episodeIdentity.providerSeriesId || groupIdentity.providerSeriesId,
+          providerEpisodeId: episodeIdentity.providerEpisodeId,
+          seriesIdentityConfidence: groupIdentity.confidence,
         },
       };
       current.episodes.push(episode);
@@ -919,15 +1099,25 @@ export function groupEpisodesBySeason(episodes) {
   const seasons = new Map();
 
   for (const episode of episodes) {
-    const seasonNumber = episode.seasonNumber || 1;
+    const seasonNumber = Number.isInteger(episode.seasonNumber) ? episode.seasonNumber : null;
     if (!seasons.has(seasonNumber)) seasons.set(seasonNumber, []);
     seasons.get(seasonNumber).push(episode);
   }
 
   return Array.from(seasons.entries())
-    .sort(([a], [b]) => a - b)
+    .sort(([a], [b]) => {
+      if (a === null) return 1;
+      if (b === null) return -1;
+      return a - b;
+    })
     .map(([seasonNumber, seasonEpisodes]) => ({
       seasonNumber,
       episodes: seasonEpisodes.sort(episodeSort),
     }));
+}
+
+export function getSeriesDetailState({ loading = false, error = '', episodes = [] } = {}) {
+  if (loading) return 'loading';
+  if (error) return 'error';
+  return Array.isArray(episodes) && episodes.length ? 'populated' : 'empty';
 }

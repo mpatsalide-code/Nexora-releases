@@ -9,3 +9,12 @@ document-edits/
 .DS_Store
 *.log
 database/local-cache.json
+
+# Local QA evidence, handoff archives, and generated/experimental workspaces.
+screenshots/
+NEXORA_PLAYER_DEVELOPER_HANDOFF/
+NEXORA_PLAYER_DEVELOPER_HANDOFF.zip
+NEXORA_PLAYER_DEVELOPER_HANDOFF.zip.sha256
+prototypes/
+build-resources/native-airplay/
+1500

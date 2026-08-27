@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 
-const INTRO_VIDEO_SRC = './assets/splash/nexora_intro_v2.mp4';
-const FADE_DURATION_MS = 300;
+const INTRO_VIDEO_SRC = './assets/splash/nexora-intro-final.mp4';
+const FADE_DURATION_MS = 280;
 
 export default function IntroVideo({ onFinished }) {
   const videoRef = useRef(null);
+  const finishRef = useRef(onFinished);
+  const finishTimerRef = useRef(null);
   const [fading, setFading] = useState(false);
+  finishRef.current = onFinished;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -16,18 +19,30 @@ export default function IntroVideo({ onFinished }) {
       if (finished) return;
       finished = true;
       setFading(true);
-      window.setTimeout(onFinished, FADE_DURATION_MS);
+      finishTimerRef.current = window.setTimeout(() => {
+        finishRef.current?.();
+      }, FADE_DURATION_MS);
     };
 
+    const handlePlaybackError = () => finish();
     video.addEventListener('ended', finish);
-    video.addEventListener('error', finish);
-    video.play().catch(finish);
+    video.addEventListener('error', handlePlaybackError);
+
+    const playAttempt = video.play();
+    playAttempt?.catch(() => {
+      // Electron normally permits local autoplay. If the host applies an
+      // autoplay policy, keep the intro progressing silently instead of
+      // blocking startup on an audio permission decision.
+      video.muted = true;
+      video.play().catch(finish);
+    });
 
     return () => {
       video.removeEventListener('ended', finish);
-      video.removeEventListener('error', finish);
+      video.removeEventListener('error', handlePlaybackError);
+      if (finishTimerRef.current) window.clearTimeout(finishTimerRef.current);
     };
-  }, [onFinished]);
+  }, []);
 
   return (
     <video
@@ -37,6 +52,7 @@ export default function IntroVideo({ onFinished }) {
       autoPlay
       playsInline
       preload="auto"
+      aria-label="Nexora introduction"
     />
   );
 }

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-
-const WORDMARK_SRC = './assets/logos/nexora-wordmark-master.png';
+import NexoraWordmark from './NexoraWordmark.jsx';
 
 // Kept visible at least this long so a fast (cached) load doesn't flash the
 // screen for a couple of frames, and faded over this window once ready.
@@ -52,7 +51,7 @@ export default function LoadingScreen({ progress, ready, onHidden }) {
   return (
     <div className={`app-loading-screen${fading ? ' app-loading-screen-fading' : ''}`}>
       <div className="app-loading-inner">
-        <img className="app-loading-logo" src={WORDMARK_SRC} alt="Nexora" />
+        <NexoraWordmark className="app-loading-logo" />
         <div
           className="app-loading-bar"
           role="progressbar"

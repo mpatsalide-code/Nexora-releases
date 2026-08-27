@@ -1,6 +1,8 @@
-import { Eye, EyeOff, Lock, LogIn, Mail, ShieldQuestion, UserPlus, X } from 'lucide-react';
+import { Eye, EyeOff, LoaderCircle, Lock, Mail, ShieldQuestion, UserPlus } from 'lucide-react';
 import { useState } from 'react';
 import { SECURITY_QUESTIONS, useAuth } from '../auth/AuthProvider.jsx';
+import LoginBrandPanel from '../components/LoginBrandPanel.jsx';
+import NexoraWordmark from '../components/NexoraWordmark.jsx';
 
 const RECORDS_MISMATCH_MESSAGE = "The information provided doesn't match our records.";
 
@@ -12,6 +14,7 @@ export default function LoginPage() {
     confirmPasswordReset,
     rememberedEmail,
     isCloudAuthEnabled,
+    isLocalAuthEnabled,
     getLocalSecurityQuestion,
     verifyLocalSecurityAnswer,
     resetLocalPassword,
@@ -21,7 +24,6 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(Boolean(rememberedEmail));
   const [showPassword, setShowPassword] = useState(false);
-  const [showDisclaimer, setShowDisclaimer] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [resetSent, setResetSent] = useState(false);
@@ -314,25 +316,15 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="auth-page">
+    <main className="auth-page auth-page-reference">
       <div className="auth-backdrop" />
       <div className="auth-art-mosaic" aria-hidden="true">
         {Array.from({ length: 20 }).map((_, index) => <span key={index} />)}
       </div>
-      {/* Dismissible disclaimer is intentionally non-modal so login remains available. */}
-      {showDisclaimer ? (
-        <aside className="auth-disclaimer-popup" role="note" aria-label="Content disclaimer">
-          <button type="button" className="auth-disclaimer-close" onClick={() => setShowDisclaimer(false)} aria-label="Dismiss disclaimer">
-            <X size={16} />
-          </button>
-          <strong>Content disclaimer</strong>
-          <p>We do not provide or host any content. This application is a player only. All media remains the property of their respective providers.</p>
-        </aside>
-      ) : null}
+      <LoginBrandPanel />
       <section className="auth-panel onboarding-panel">
         <div className="auth-brand">
-          <img src="./assets/logos/nexora-wordmark-master.png" alt="Nexora" className="auth-brand-logo" />
-          <span>Nexora Official Player</span>
+          <NexoraWordmark className="auth-brand-wordmark" />
         </div>
 
         <div>
@@ -343,10 +335,14 @@ export default function LoginPage() {
                 ? cloudResetStep === 'code'
                   ? 'Enter the 6-digit code we emailed you, then choose a new password.'
                   : 'Enter your account email and we will send you a 6-digit reset code.'
-                : 'Verify your identity locally on this device to set a new password. No email is sent.'
+                : isLocalAuthEnabled
+                  ? 'Verify your identity locally on this device to set a new password. No email is sent.'
+                  : 'Cloud sign-in is unavailable in this build.'
               : isCloudAuthEnabled
-                ? 'Sign in securely to sync profiles, favorites, history, and playlists across Nexora.'
-                : 'Nexora Official Player is ready. Sign in to launch your premium streaming dashboard.'}
+                ? 'Sign in to continue watching across all your devices.'
+                : isLocalAuthEnabled
+                  ? 'Sign in to continue watching on this device.'
+                  : 'This build is missing its secure cloud configuration. Install an official Nexora release.'}
           </p>
         </div>
 
@@ -420,7 +416,22 @@ export default function LoginPage() {
                 </label>
 
                 {resetSent ? (
-                  <div className="auth-success">If an account exists for that email, a 6-digit code is on its way.</div>
+                  <div className="auth-success auth-reset-guidance">
+                    <span>If an account exists in the current Nexora service, a 6-digit code is on its way.</span>
+                    <span>Accounts created in an earlier beta were not transferred. Create the account again before requesting a reset.</span>
+                    <button
+                      type="button"
+                      className="auth-inline-action"
+                      onClick={() => {
+                        setMode('signup');
+                        setResetSent(false);
+                        setCloudResetStep('email');
+                        setError('');
+                      }}
+                    >
+                      Create account
+                    </button>
+                  </div>
                 ) : null}
 
                 {error ? <div className="auth-error">{error}</div> : null}
@@ -438,33 +449,47 @@ export default function LoginPage() {
           ) : renderLocalForgotFlow()
         ) : (
           <form onSubmit={handleSubmit} className="auth-form">
-            <label className="input-shell">
-              <Mail size={18} />
-              <input
-                type="email"
-                placeholder="Email address"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                required
-              />
-            </label>
+            <div className="auth-field">
+              <label htmlFor="auth-email">Email address</label>
+              <div className="input-shell">
+                <Mail size={18} />
+                <input
+                  id="auth-email"
+                  name="email"
+                  type="email"
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  autoComplete="email"
+                  autoFocus={mode === 'login' && !rememberedEmail}
+                  required
+                />
+              </div>
+            </div>
 
-            <label className="input-shell">
-              <Lock size={18} />
-              <input
-                type={showPassword ? 'text' : 'password'}
-                placeholder="Password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                minLength={6}
-                required
-              />
-              <button type="button" className="icon-button" onClick={() => setShowPassword((current) => !current)} aria-label="Toggle password visibility">
-                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-            </label>
+            <div className="auth-field">
+              <label htmlFor="auth-password">Password</label>
+              <div className="input-shell">
+                <Lock size={18} />
+                <input
+                  id="auth-password"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  autoFocus={mode === 'login' && Boolean(rememberedEmail)}
+                  minLength={6}
+                  required
+                />
+                <button type="button" className="icon-button" onClick={() => setShowPassword((current) => !current)} aria-label="Toggle password visibility">
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+            </div>
 
-            {mode === 'signup' && !isCloudAuthEnabled ? (
+            {mode === 'signup' && isLocalAuthEnabled ? (
               <>
                 <label className="input-shell">
                   <ShieldQuestion size={18} />
@@ -498,26 +523,19 @@ export default function LoginPage() {
                   checked={rememberMe}
                   onChange={(event) => setRememberMe(event.target.checked)}
                 />
-                <span>Remember Me</span>
+                <span>Remember me</span>
               </label>
               {mode === 'login' ? (
                 <button type="button" onClick={enterForgotMode}>Forgot password?</button>
               ) : null}
             </div>
 
-            <div className="auth-options">
-              <span />
-              <button type="button" onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}>
-                {mode === 'login' ? 'Need an account?' : 'Have an account?'}
-              </button>
-            </div>
-
             {mode === 'login' && resetSuccessMessage ? (
-              <div className="auth-success">{resetSuccessMessage}</div>
+              <div className="auth-success" role="status" aria-live="polite">{resetSuccessMessage}</div>
             ) : null}
 
             {error ? (
-              <div className="auth-error">
+              <div className="auth-error" role="alert" aria-live="assertive">
                 {error}
                 {noAccountFound ? (
                   <button type="button" className="auth-error-action" onClick={() => { setMode('signup'); setError(''); setNoAccountFound(false); }}>
@@ -527,10 +545,20 @@ export default function LoginPage() {
               </div>
             ) : null}
 
-            <button className="primary-button auth-submit" type="submit" disabled={busy}>
-              {mode === 'login' ? <LogIn size={18} /> : <UserPlus size={18} />}
-              <span>{busy ? 'Please wait' : mode === 'login' ? 'Login' : 'Sign Up'}</span>
+            <button className="primary-button auth-submit" type="submit" aria-busy={busy} disabled={busy || (!isCloudAuthEnabled && !isLocalAuthEnabled)}>
+              {busy ? <LoaderCircle size={18} className="auth-submit-spinner" aria-hidden="true" /> : mode === 'signup' ? <UserPlus size={18} /> : null}
+              <span>{busy ? 'Please wait' : mode === 'login' ? 'Sign In' : 'Sign Up'}</span>
             </button>
+            <div className="auth-account-switch">
+              <span>{mode === 'login' ? "Don't have an account?" : 'Already have an account?'}</span>
+              <button type="button" onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}>
+                {mode === 'login' ? 'Create account' : 'Sign in'}
+              </button>
+            </div>
+            <p className="auth-panel-note">
+              <Lock size={13} aria-hidden="true" />
+              Secure sign-in for your Nexora library
+            </p>
           </form>
         )}
       </section>

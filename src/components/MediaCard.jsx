@@ -270,10 +270,10 @@ function MediaCard({ item, onPlay, isFavorite, onToggleFavorite, onDownload, var
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' || event.key === ' ') handleToggleFavorite(event);
                 }}
-                aria-label={isFavorite ? 'Remove from My List' : 'Add to My List'}
+                aria-label={isFavorite ? 'Remove from Watchlist' : 'Add to Watchlist'}
               >
                 <Heart size={16} fill={isFavorite ? 'currentColor' : 'none'} />
-                <b>My List</b>
+                <b>Watchlist</b>
               </span>
               {item.type === 'movie' ? (
                 <span
