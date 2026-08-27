@@ -1,0 +1,31 @@
+{
+  "product": "Nexora",
+  "metadata_source": "Supabase public.public_nexora_downloads",
+  "generated_at": "2026-08-27T13:19:32+03:00",
+  "releases": [
+    {
+      "version": "0.1.9",
+      "platform": "macos",
+      "architecture": "arm64",
+      "channel": "qa",
+      "status": "available",
+      "is_public": false,
+      "file_name": "Nexora-0.1.9-mac-arm64-qa.zip",
+      "file_size_bytes": 149304681,
+      "download_url": null,
+      "notes": "Unsigned QA package; not a stable public release."
+    },
+    {
+      "version": "0.1.9",
+      "platform": "windows",
+      "architecture": "x64",
+      "channel": "stable",
+      "status": "blocked",
+      "is_public": false,
+      "file_name": null,
+      "file_size_bytes": null,
+      "download_url": null,
+      "notes": "No verified Windows artifact is available."
+    }
+  ]
+}
