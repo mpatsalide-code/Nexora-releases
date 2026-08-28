@@ -194,7 +194,7 @@ export function AuthProvider({ children }) {
     return data;
   }, []);
 
-  const signUp = useCallback(async ({ email, password, rememberMe, securityQuestion, securityAnswer }) => {
+  const signUp = useCallback(async ({ email, password, rememberMe, displayName, securityQuestion, securityAnswer }) => {
     const normalizedEmail = normalizeEmail(email);
 
     if (!isSupabaseConfigured || !supabase) {
@@ -235,13 +235,35 @@ export function AuthProvider({ children }) {
       return { user: localUser };
     }
 
-    const { data, error } = await supabase.auth.signUp({ email: normalizedEmail, password });
+    const { data, error } = await supabase.auth.signUp({
+      email: normalizedEmail,
+      password,
+      options: { data: { display_name: String(displayName || '').trim().slice(0, 120) } },
+    });
     if (error) throw error;
 
     if (rememberMe) {
       localStorage.setItem(REMEMBER_EMAIL_KEY, normalizedEmail);
     }
 
+    return data;
+  }, []);
+
+  const verifySignupOtp = useCallback(async (email, token) => {
+    if (!isSupabaseConfigured || !supabase) throw new Error(AUTH_CONFIGURATION_ERROR);
+    const { data, error } = await supabase.auth.verifyOtp({
+      email: normalizeEmail(email),
+      token: String(token || '').replace(/\D/g, '').slice(0, 6),
+      type: 'signup',
+    });
+    if (error) throw error;
+    return data;
+  }, []);
+
+  const resendSignupOtp = useCallback(async (email) => {
+    if (!isSupabaseConfigured || !supabase) throw new Error(AUTH_CONFIGURATION_ERROR);
+    const { data, error } = await supabase.auth.resend({ email: normalizeEmail(email), type: 'signup' });
+    if (error) throw error;
     return data;
   }, []);
 
@@ -362,6 +384,8 @@ export function AuthProvider({ children }) {
       rememberedEmail: localStorage.getItem(REMEMBER_EMAIL_KEY) || '',
       signIn,
       signUp,
+      verifySignupOtp,
+      resendSignupOtp,
       signOut,
       resetPassword,
       confirmPasswordReset,
@@ -377,6 +401,8 @@ export function AuthProvider({ children }) {
       signIn,
       signOut,
       signUp,
+      verifySignupOtp,
+      resendSignupOtp,
       resetPassword,
       confirmPasswordReset,
       getLocalSecurityQuestion,

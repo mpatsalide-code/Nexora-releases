@@ -1,5 +1,5 @@
 import { Eye, EyeOff, LoaderCircle, Lock, Mail, ShieldQuestion, UserPlus } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SECURITY_QUESTIONS, useAuth } from '../auth/AuthProvider.jsx';
 import LoginBrandPanel from '../components/LoginBrandPanel.jsx';
 import NexoraWordmark from '../components/NexoraWordmark.jsx';
@@ -10,6 +10,8 @@ export default function LoginPage() {
   const {
     signIn,
     signUp,
+    verifySignupOtp,
+    resendSignupOtp,
     resetPassword,
     confirmPasswordReset,
     rememberedEmail,
@@ -22,6 +24,12 @@ export default function LoginPage() {
   const [mode, setMode] = useState('login');
   const [email, setEmail] = useState(rememberedEmail);
   const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [otp, setOtp] = useState(Array(6).fill(''));
+  const [otpIndex, setOtpIndex] = useState(0);
+  const [otpMessage, setOtpMessage] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
   const [rememberMe, setRememberMe] = useState(Boolean(rememberedEmail));
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
@@ -57,16 +65,23 @@ export default function LoginPage() {
       const payload = { email, password, rememberMe, securityQuestion, securityAnswer };
       if (mode === 'login') {
         await signIn(payload);
-      } else {
-        const result = await signUp(payload);
+      } else if (mode === 'signup') {
+        if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+        if (password !== confirmPassword) throw new Error('Passwords do not match.');
+        const result = await signUp({ ...payload, displayName });
         // Cloud signups with "Confirm email" enabled (Supabase's default)
         // return a user but no session until the confirmation link is
         // clicked — without this, the screen would just sit there with no
         // feedback after a successful signup.
         if (isCloudAuthEnabled && !result?.session) {
-          setMode('login');
+          setMode('otp');
+          setOtp(Array(6).fill(''));
+          setOtpIndex(0);
           setPassword('');
-          setResetSuccessMessage('Account created. Check your email for a confirmation link, then sign in.');
+          setConfirmPassword('');
+          setOtpMessage(`We sent a 6-digit verification code to ${maskEmail(email)}.`);
+        } else if (isCloudAuthEnabled) {
+          setResetSuccessMessage('Account created.');
         }
       }
     } catch (submitError) {
@@ -76,6 +91,50 @@ export default function LoginPage() {
       setBusy(false);
     }
   }
+
+  function maskEmail(value) {
+    const [name, domain] = String(value || '').split('@');
+    if (!name || !domain) return 'your email';
+    return `${name.slice(0, 1)}${'•'.repeat(Math.min(4, Math.max(2, name.length - 1)))}@${domain}`;
+  }
+
+  async function handleOtpSubmit(event) {
+    event.preventDefault();
+    const code = otp.join('');
+    if (code.length !== 6) { setError('Enter the 6-digit verification code.'); return; }
+    setBusy(true); setError(''); setOtpMessage('Verifying…');
+    try {
+      await verifySignupOtp(email, code);
+      setOtpMessage('Email verified.');
+      setMode('login');
+      setPassword('');
+      setResetSuccessMessage('Email verified. You can now sign in.');
+    } catch (verifyError) {
+      setOtpMessage('');
+      setError(/expired/i.test(verifyError?.message || '') ? 'This verification code has expired.' : "That code isn't correct. Please try again.");
+    } finally { setBusy(false); }
+  }
+
+  function updateOtp(index, value) {
+    const digit = String(value || '').replace(/\D/g, '').slice(-1);
+    const next = [...otp]; next[index] = digit; setOtp(next);
+    if (digit && index < 5) { setOtpIndex(index + 1); }
+  }
+
+  async function resendOtp() {
+    if (otpCooldown > 0 || busy) return;
+    setBusy(true); setError('');
+    try { await resendSignupOtp(email); setOtpCooldown(45); setOtpMessage('A new verification code has been sent.'); }
+    catch { setError('Too many attempts. Please wait before trying again.'); }
+    finally { setBusy(false); }
+  }
+
+  // Keep the cooldown local and bounded without introducing another service.
+  useEffect(() => {
+    if (!otpCooldown) return undefined;
+    const timer = window.setTimeout(() => setOtpCooldown((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [otpCooldown]);
 
   async function handleResetSubmit(event) {
     event.preventDefault();
@@ -328,7 +387,7 @@ export default function LoginPage() {
         </div>
 
         <div>
-          <h1>{mode === 'login' ? 'Welcome back' : mode === 'signup' ? 'Create your account' : 'Reset your password'}</h1>
+          <h1>{mode === 'login' ? 'Welcome back' : mode === 'signup' ? 'Create your account' : mode === 'otp' ? 'Verify your email' : 'Reset your password'}</h1>
           <p>
             {mode === 'forgot'
               ? isCloudAuthEnabled
@@ -346,7 +405,43 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {mode === 'forgot' ? (
+        {mode === 'otp' ? (
+          <form onSubmit={handleOtpSubmit} className="auth-form otp-form">
+            <p className="auth-otp-label">Verify your email</p>
+            <p className="auth-otp-copy">{otpMessage || `We sent a 6-digit verification code to ${maskEmail(email)}.`}</p>
+            <div className="auth-otp-grid" role="group" aria-label="Email verification code">
+              {otp.map((digit, index) => (
+                <input
+                  autoFocus={index === otpIndex}
+                  key={index}
+                  aria-label={`Verification digit ${index + 1}`}
+                  inputMode="numeric"
+                  autoComplete={index === 0 ? 'one-time-code' : 'off'}
+                  maxLength={1}
+                  value={digit}
+                  onChange={(event) => { updateOtp(index, event.target.value); if (event.target.value && index < 5) event.currentTarget.nextElementSibling?.focus(); }}
+                  onKeyDown={(event) => {
+                    const fields = event.currentTarget.parentElement?.querySelectorAll('input');
+                    if (event.key === 'Backspace' && !otp[index] && index > 0) { setOtpIndex(index - 1); fields?.[index - 1]?.focus(); }
+                    if (event.key === 'ArrowLeft' && index > 0) { event.preventDefault(); setOtpIndex(index - 1); fields?.[index - 1]?.focus(); }
+                    if (event.key === 'ArrowRight' && index < 5) { event.preventDefault(); setOtpIndex(index + 1); fields?.[index + 1]?.focus(); }
+                  }}
+                  onPaste={(event) => {
+                    const pasted = event.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+                    const fields = event.currentTarget.parentElement?.querySelectorAll('input');
+                    if (pasted.length > 1) { event.preventDefault(); setOtp(pasted.padEnd(6, ' ').split('').map((value) => value.trim())); setOtpIndex(Math.min(5, pasted.length)); fields?.[Math.min(5, pasted.length)]?.focus(); }
+                  }}
+                />
+              ))}
+            </div>
+            {error ? <div className="auth-error" role="alert">{error}</div> : null}
+            <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Verify email'}</button>
+            <div className="auth-options">
+              <button type="button" onClick={resendOtp} disabled={busy || otpCooldown > 0}>{otpCooldown > 0 ? `Resend code in ${otpCooldown}s` : 'Resend code'}</button>
+              <button type="button" onClick={() => { setMode('signup'); setError(''); }}>Change email</button>
+            </div>
+          </form>
+        ) : mode === 'forgot' ? (
           isCloudAuthEnabled ? (
             cloudResetStep === 'code' ? (
               <form onSubmit={handleCloudResetCodeSubmit} className="auth-form">
@@ -488,6 +583,19 @@ export default function LoginPage() {
                 </button>
               </div>
             </div>
+
+            {mode === 'signup' ? (
+              <>
+                <div className="auth-field">
+                  <label htmlFor="auth-display-name">Name</label>
+                  <div className="input-shell"><UserPlus size={18} /><input id="auth-display-name" type="text" value={displayName} onChange={(event) => setDisplayName(event.target.value)} autoComplete="name" required /></div>
+                </div>
+                <div className="auth-field">
+                  <label htmlFor="auth-confirm-password">Confirm password</label>
+                  <div className="input-shell"><Lock size={18} /><input id="auth-confirm-password" type={showPassword ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} required /></div>
+                </div>
+              </>
+            ) : null}
 
             {mode === 'signup' && isLocalAuthEnabled ? (
               <>

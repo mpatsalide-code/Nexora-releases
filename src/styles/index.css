@@ -694,6 +694,12 @@
   margin-top: 28px;
 }
 
+.auth-page-reference .auth-otp-label { margin: 4px 0 0; color: #f4f7ff; font-weight: 600; }
+.auth-page-reference .auth-otp-copy { margin: 0; color: #aab6d0; font-size: 0.86rem; }
+.auth-page-reference .auth-otp-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 8px 0; }
+.auth-page-reference .auth-otp-grid input { min-width: 0; height: 52px; border: 1px solid rgba(124, 151, 255, 0.28); border-radius: 12px; background: rgba(12, 21, 45, 0.8); color: #fff; text-align: center; font-size: 1.35rem; font-weight: 700; outline: none; }
+.auth-page-reference .auth-otp-grid input:focus { border-color: #7b76ff; box-shadow: 0 0 0 3px rgba(105, 98, 255, 0.2); }
+
 .auth-field {
   gap: 9px;
 }
