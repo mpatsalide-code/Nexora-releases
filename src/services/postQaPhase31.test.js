@@ -38,7 +38,7 @@ test('all Player fullscreen entry points use the guarded lifecycle handler', asy
   assert.match(playerSource, /NEXORA_FULLSCREEN_REQUEST/);
   assert.match(playerSource, /NEXORA_FULLSCREEN_CHANGED/);
   assert.match(playerSource, /getPlayerKeybindAction/);
-  assert.match(playerSource, /action\.command === 'toggleFullscreen'[\s\S]*?toggleFullscreen\(\)/);
+  assert.match(playerSource, /action\.command === 'toggleFullscreen'[\s\S]*?(toggleFullscreen\(\)|toggleFullscreenRef\.current\(\))/);
 });
 
 test('Premium-only Search and Watchlist entry points stay visible but route through the shared gate', async () => {

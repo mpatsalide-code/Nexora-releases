@@ -1613,6 +1613,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   const playerPanelTriggerRef = useRef(null);
   const playerPanelStateRef = useRef('none');
   const chromeHideDeadlineRef = useRef(0);
+  const toggleFullscreenRef = useRef(() => {});
   const controlsVisibleRef = useRef(true);
   const errorRef = useRef('');
   const mpvPlaybackStateRef = useRef('idle');
@@ -3281,7 +3282,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
         }
         if (action.command === 'toggleFullscreen') {
           event.preventDefault();
-          void toggleFullscreen();
+          void toggleFullscreenRef.current();
           return;
         }
       }
@@ -3345,14 +3346,14 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       }
 
       if (action.command === 'toggleFullscreen') {
-        void toggleFullscreen();
+        void toggleFullscreenRef.current();
         revealControls();
       }
     }
 
     window.addEventListener('keydown', handlePlayerShortcut);
     return () => window.removeEventListener('keydown', handlePlayerShortcut);
-  }, [airplayStatus?.active, airplayStatus?.mode, closePlayer, flashFeedback, knownMediaDuration, media.type, nextEpisodePrompt, playNextEpisode, playPreviousEpisode, playerKeybinds, playerPanel, restartTranscodedPlayback, revealControls, sendAirplayCommand, toggleFullscreen, tvModeEnabled]);
+  }, [airplayStatus?.active, airplayStatus?.mode, closePlayer, flashFeedback, knownMediaDuration, media.type, nextEpisodePrompt, playNextEpisode, playPreviousEpisode, playerKeybinds, playerPanel, restartTranscodedPlayback, revealControls, sendAirplayCommand, tvModeEnabled]);
 
   useEffect(() => () => {
     clearControlsHideTimer();
@@ -5436,6 +5437,10 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       fullscreenTransitionRef.current = false;
     }
   }, [media.type, revealControls, showPlayerNotice]);
+
+  // The keyboard listener is declared before this callback to keep its
+  // lifecycle stable; route calls through a ref to avoid a render-time TDZ.
+  toggleFullscreenRef.current = toggleFullscreen;
 
   useEffect(() => {
     const handleFullscreenChange = () => {
