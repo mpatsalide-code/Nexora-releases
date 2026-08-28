@@ -5,12 +5,26 @@ import { PREMIUM_PLANS } from '../services/premiumPlans.js';
 import { syncSubscriptionStatus } from '../services/subscriptionService.js';
 import { hasActiveNexoraPlusPackage } from '../services/userDataService.js';
 
-export default function PremiumUpgradeModal({ user, settings = {}, onClose, onUpdateSettings }) {
+export default function PremiumUpgradeModal({ user, settings = {}, context = '', onClose, onUpdateSettings }) {
   const [selectedPlanId, setSelectedPlanId] = useState('');
   const [status, setStatus] = useState('');
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const { isCloudAuthEnabled, getFreshAccessToken } = useAuth();
   const premiumActive = hasActiveNexoraPlusPackage(settings);
+  const contextCopy = {
+    search: {
+      label: 'Unlock Universal Search',
+      message: 'Search your entire Nexora library instantly with Nexora Premium.',
+    },
+    watchlist: {
+      label: 'Unlock Watchlist',
+      message: 'Save your favorite Movies, Series and Live channels with Nexora Premium.',
+    },
+    downloads: {
+      label: 'Unlock Offline Downloads',
+      message: 'Keep Movies and Series available offline with Nexora Premium.',
+    },
+  }[context] || null;
 
   useEffect(() => {
     if (!isCloudAuthEnabled || !user?.id) return;
@@ -76,8 +90,9 @@ export default function PremiumUpgradeModal({ user, settings = {}, onClose, onUp
 
         <div className="premium-upgrade-content">
           <div className="premium-upgrade-copy">
-            <h2>More ways to enjoy Nexora.</h2>
-            <p>Premium unlocks application convenience features. Nexora does not sell or include channels, movies, or series.</p>
+            {contextCopy ? <span className="premium-upgrade-context">{contextCopy.label}</span> : null}
+            <h2>Choose the plan that works for you.</h2>
+            <p>{contextCopy?.message || 'All plans include the complete Nexora Premium experience. Choose the billing option that works best for you.'} Nexora does not sell or include channels, movies, or series.</p>
           </div>
 
           <div className="premium-upgrade-plans" aria-label="Premium plans">

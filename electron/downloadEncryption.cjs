@@ -31,8 +31,6 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
-const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 
 const MAGIC = Buffer.from('NEXENC01', 'ascii');
 const VERSION = 1;
@@ -41,105 +39,6 @@ const IV_SIZE = 12;
 const TAG_SIZE = 16;
 const CHUNK_SIZE = 1024 * 1024; // 1MB
 const RECORD_OVERHEAD = IV_SIZE + TAG_SIZE;
-const LOCAL_SECRET_FILE_NAME = 'download-key-local.bin';
-const KEY_SCHEME_MARKER_FILE_NAME = 'download-key-scheme.json';
-const HKDF_INFO = Buffer.from('nexora-download-key-v1', 'utf8');
-
-let cachedKey = null;
-let cachedUnavailable = false;
-
-function getDatabaseDir(userDataPath) {
-  const dir = path.join(userDataPath, 'database');
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-// A random 256-bit secret, generated once and stored as a plain file
-// (owner-only permissions) in userData — deliberately NOT OS Keychain/
-// safeStorage. userData is scoped by app name, not code signature, so this
-// survives every rebuild/reinstall of an unsigned app, unlike a
-// Keychain-wrapped secret (see the "download-key.enc" incident this
-// replaces: every unsigned rebuild got a new ad-hoc code signature, macOS
-// Keychain ties safeStorage-protected items to that identity, and every
-// rebuild silently orphaned every previously-downloaded file).
-function getOrCreateLocalSecret(userDataPath) {
-  const secretPath = path.join(getDatabaseDir(userDataPath), LOCAL_SECRET_FILE_NAME);
-  if (fs.existsSync(secretPath)) {
-    const existing = fs.readFileSync(secretPath);
-    if (existing.length === 32) return existing;
-    console.error('Nexora download encryption: local secret file has unexpected length, generating a new one.');
-  }
-  const secret = crypto.randomBytes(32);
-  fs.writeFileSync(secretPath, secret, { mode: 0o600 });
-  return secret;
-}
-
-// Best-effort stable hardware identifier, used to device-bind the derived
-// key (so copying encrypted downloads + the local secret file to a
-// different machine still doesn't decrypt). Returns null on any failure —
-// callers must degrade gracefully (key still works, just not device-bound)
-// rather than blocking downloads. The Windows path is unverified — this
-// project has never actually produced a tested Windows build — but a
-// failure there just falls through to the non-hardware-bound derivation.
-function getMachineId() {
-  try {
-    if (process.platform === 'darwin') {
-      const output = execFileSync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], { encoding: 'utf8', timeout: 5000 });
-      const match = output.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/);
-      if (match) return match[1];
-    } else if (process.platform === 'win32') {
-      const output = execFileSync('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], { encoding: 'utf8', timeout: 5000 });
-      const match = output.match(/MachineGuid\s+REG_SZ\s+([0-9a-fA-F-]+)/);
-      if (match) return match[1];
-    } else {
-      for (const candidate of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
-        if (fs.existsSync(candidate)) return fs.readFileSync(candidate, 'utf8').trim();
-      }
-    }
-  } catch (error) {
-    console.warn('Nexora download encryption: could not read a stable machine identifier, key will not be hardware-bound:', error.message);
-  }
-  return null;
-}
-
-function deriveKey(localSecret, machineId) {
-  const ikm = machineId ? Buffer.concat([localSecret, Buffer.from(machineId, 'utf8')]) : localSecret;
-  return Buffer.from(crypto.hkdfSync('sha256', ikm, Buffer.alloc(0), HKDF_INFO, 32));
-}
-
-// Returns a 32-byte device-bound AES key, establishing (and persisting the
-// inputs for) one on first use. Returns null only if even writing the local
-// secret file fails outright (e.g. userData itself is unwritable) — callers
-// must fall back to unencrypted writes in that case rather than failing
-// downloads outright.
-function getOrCreateDeviceKey(userDataPath) {
-  if (cachedKey) return cachedKey;
-  if (cachedUnavailable) return null;
-  try {
-    const localSecret = getOrCreateLocalSecret(userDataPath);
-    const machineId = getMachineId();
-    cachedKey = deriveKey(localSecret, machineId);
-    const markerPath = path.join(getDatabaseDir(userDataPath), KEY_SCHEME_MARKER_FILE_NAME);
-    if (!fs.existsSync(markerPath)) {
-      fs.writeFileSync(markerPath, JSON.stringify({ scheme: 'local-v1' }));
-    }
-    return cachedKey;
-  } catch (error) {
-    cachedUnavailable = true;
-    console.error('Nexora download encryption: failed to establish a local encryption key; new downloads will not be encrypted:', error.message);
-    return null;
-  }
-}
-
-// True the first time this runs after updating to the local-secret key
-// scheme (i.e. the marker file doesn't exist yet) — signals that any
-// already-encrypted download on disk was necessarily encrypted under the
-// old, now-unrecoverable Keychain-based key and needs to be purged. Must be
-// called BEFORE getOrCreateDeviceKey (which creates the marker).
-function isFirstRunUnderLocalKeyScheme(userDataPath) {
-  const markerPath = path.join(getDatabaseDir(userDataPath), KEY_SCHEME_MARKER_FILE_NAME);
-  return !fs.existsSync(markerPath);
-}
 
 function encryptChunk(plaintext, key) {
   const iv = crypto.randomBytes(IV_SIZE);
@@ -172,15 +71,13 @@ function makeHeader(chunkSize, originalSize) {
 // many times a second. The header is static for the life of the file (only
 // the in-progress write path touches it, and that changes mtime), so cache
 // the parsed result per path and only re-read from disk when mtime/size
-// change. Negative results (legacy unencrypted files) are cached too, so
-// those don't pay a stat+open+read on every request forever.
+// change. Negative results are cached too, so unsupported/unprotected files
+// don't pay a stat+open+read on every rejected request forever.
 const headerCache = new Map();
 
 // Reads and validates the header of a file that may or may not be in our
 // encrypted format. Returns null if it isn't (too short, wrong magic) —
-// callers use that to fall back to serving/treating the file as legacy
-// plaintext, which is the whole migration strategy: format-detect, don't
-// force re-encryption of anything downloaded before this feature shipped.
+// callers must reject it rather than ever serving it as plaintext.
 async function readHeader(filePath) {
   let stat;
   try {
@@ -453,8 +350,6 @@ module.exports = {
   CHUNK_SIZE,
   HEADER_SIZE,
   decryptWholeFile,
-  getOrCreateDeviceKey,
-  isFirstRunUnderLocalKeyScheme,
   readHeader,
   isEncryptedSync,
   EncryptedFileWriter,

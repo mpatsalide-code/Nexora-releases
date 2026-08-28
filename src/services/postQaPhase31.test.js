@@ -5,6 +5,9 @@ import test from 'node:test';
 const cssPath = new URL('../styles/index.css', import.meta.url);
 const playerPath = new URL('../player/HlsPlayer.jsx', import.meta.url);
 const loginPath = new URL('../pages/LoginPage.jsx', import.meta.url);
+const dashboardPath = new URL('../pages/HomeDashboard.jsx', import.meta.url);
+const premiumPath = new URL('../components/PremiumUpgradeModal.jsx', import.meta.url);
+const sidebarPath = new URL('../components/DashboardSidebar.jsx', import.meta.url);
 
 test('sidebar wordmark keeps the supplied asset inside its aspect-ratio wrapper', async () => {
   const css = await readFile(cssPath, 'utf8');
@@ -34,5 +37,18 @@ test('all Player fullscreen entry points use the guarded lifecycle handler', asy
   assert.match(playerSource, /fullscreenTransitionRef\.current/);
   assert.match(playerSource, /NEXORA_FULLSCREEN_REQUEST/);
   assert.match(playerSource, /NEXORA_FULLSCREEN_CHANGED/);
-  assert.match(playerSource, /if \(event\.key\.toLowerCase\(\) === 'f'\)[\s\S]*?void toggleFullscreen\(\)/);
+  assert.match(playerSource, /getPlayerKeybindAction/);
+  assert.match(playerSource, /action\.command === 'toggleFullscreen'[\s\S]*?toggleFullscreen\(\)/);
+});
+
+test('Premium-only Search and Watchlist entry points stay visible but route through the shared gate', async () => {
+  const dashboardSource = await readFile(dashboardPath, 'utf8');
+  const sidebarSource = await readFile(sidebarPath, 'utf8');
+  const premiumSource = await readFile(premiumPath, 'utf8');
+  assert.match(dashboardSource, /isPremiumOnlySection/);
+  assert.match(dashboardSource, /openPremiumUpgrade\(getPremiumFeatureContext\(section\)\)/);
+  assert.match(sidebarSource, /sidebar-premium-lock/);
+  assert.match(sidebarSource, /onPremiumFeature/);
+  assert.match(premiumSource, /Choose the plan that works for you\./);
+  assert.match(premiumSource, /Universal Search/);
 });

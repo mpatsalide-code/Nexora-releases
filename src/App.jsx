@@ -16,7 +16,8 @@ import { useAuth } from './auth/AuthProvider.jsx';
 import { useUserData } from './hooks/useUserData.js';
 import { applyNexoraTheme, getStoredNexoraTheme, normalizeNexoraTheme, saveStoredNexoraTheme } from './services/themeService.js';
 import { getFavoriteKey, getHistoryKey, isParentalRestrictedContent, verifyParentalPin } from './services/userDataService.js';
-import { syncDevPremiumBypassToMain } from './services/isDevPremiumBypass.js';
+import { isDevPremiumBypassEnabled, syncDevPremiumBypassToMain } from './services/isDevPremiumBypass.js';
+import { isPremiumFeatureEnabled } from './services/premiumFeatureGate.js';
 
 const DEV_PREMIUM_STORAGE_KEY = 'nexora:dev-premium-bypass';
 
@@ -50,6 +51,10 @@ export default function App() {
 
   const [contentReady, setContentReady] = useState(false);
   const appReady = !authLoading && !userData.loading;
+  const premiumFeaturesEnabled = isPremiumFeatureEnabled(
+    userData.settings || {},
+    isDevPremiumBypassEnabled(),
+  );
   // A genuinely empty catalog (e.g. brand-new user, no playlists imported) has
   // no rows to render, so it must not wait for a content-ready signal that will
   // never come.
@@ -256,6 +261,8 @@ export default function App() {
                   className="player-windowed-sidebar"
                   activeSection={playerExitRequest?.destination || dashboardSection}
                   onSelectSection={requestPlayerExit}
+                  isPremium={premiumFeaturesEnabled}
+                  onPremiumFeature={(feature) => requestPlayerExit(feature === 'favorites' ? 'favorites' : feature)}
                   showCounts={false}
                   showPremium={false}
                 />

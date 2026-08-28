@@ -9,7 +9,7 @@ export default defineConfig({
   plugins: [react()],
   base: './',
   optimizeDeps: {
-    entries: ['index.html', 'libmpv-overlay.html'],
+    entries: ['index.html'],
   },
   server: {
     host: 'localhost',
@@ -22,7 +22,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         app: resolve(rootDirectory, 'index.html'),
-        libmpvOverlay: resolve(rootDirectory, 'libmpv-overlay.html'),
       },
     },
   },

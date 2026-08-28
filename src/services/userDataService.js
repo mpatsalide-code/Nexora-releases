@@ -126,14 +126,9 @@ function textLooksAdult(value = '') {
   return /\b(adult|xxx|18\+|porn|erotic|explicit|sex)\b/i.test(String(value || ''));
 }
 
-function textLooksKids(value = '') {
-  return /\b(kids|children|childrens|family|cartoon|junior|baby)\b/i.test(String(value || ''));
-}
-
 export function isParentalRestrictedContent(item = {}, settings = {}) {
   const parentalControls = settings.parentalControls || {};
   if (!hasParentalPin(settings) || parentalControls.requirePinBeforePlayback !== true) return false;
-  if (item.metadata?.offline) return false;
 
   const rating = String(item.rating || item.contentRating || item.metadata?.rating || item.metadata?.contentRating || '').toLowerCase();
   if (/(^|\b)(g|tv-y|tv-g|u)(\b|$)/i.test(rating)) return false;
@@ -151,7 +146,10 @@ export function isParentalRestrictedContent(item = {}, settings = {}) {
   ].filter(Boolean).join(' ');
 
   if (parentalControls.lockAdultCategories !== false && textLooksAdult(categoryText)) return true;
-  return !textLooksKids(categoryText);
+  // Provider metadata is often incomplete. Only apply a restriction when an
+  // explicit adult signal is present; unknown metadata must not turn nearly
+  // every ordinary title into restricted content.
+  return false;
 }
 
 const COMPACT_ITEM_FIELDS = [
@@ -419,13 +417,25 @@ async function normalizeCacheAsync(cache = {}, onProgress) {
     ...cache,
     favorites: normalizedFavorites,
     history: normalizeHistory(cache.history),
-    downloads: Array.isArray(cache.downloads) ? cache.downloads : [],
+    downloads: normalizeDownloadRecords(cache.downloads),
     playlists,
     settings: {
       ...defaultUserData.settings,
       ...(cache.settings || {}),
     },
   };
+}
+
+function normalizeDownloadRecords(downloads) {
+  if (!Array.isArray(downloads)) return [];
+  return downloads.map((download = {}) => {
+    const safeDownload = { ...download };
+    delete safeDownload.sourceUrl;
+    delete safeDownload.headers;
+    delete safeDownload.localFilePath;
+    delete safeDownload.ownerId;
+    return safeDownload;
+  });
 }
 
 function normalizeCache(cache = {}) {
@@ -435,7 +445,7 @@ function normalizeCache(cache = {}) {
     ...cache,
     favorites: normalizedFavorites,
     history: normalizeHistory(cache.history),
-    downloads: Array.isArray(cache.downloads) ? cache.downloads : [],
+    downloads: normalizeDownloadRecords(cache.downloads),
     playlists: (cache.playlists || []).map((playlist) => ({
       ...playlist,
       xtream: normalizeXtreamRef(playlist.xtream) || playlist.xtream,

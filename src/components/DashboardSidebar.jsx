@@ -33,7 +33,9 @@ export default function DashboardSidebar({
   counts = {},
   isCatalogLoading = false,
   onOpenPremium,
+  onPremiumFeature,
   onSelectSection,
+  isPremium = false,
   showCounts = true,
   showPremium = true,
   className = '',
@@ -73,22 +75,28 @@ export default function DashboardSidebar({
         {SIDEBAR_GROUPS.map((group) => (
           <div className="sidebar-nav-group" key={group.id}>
             {group.label ? <div className="sidebar-group-title">{group.label}</div> : null}
-            {group.items.map(({ id, label, icon: Icon, countKey = id, action = false }) => (
+            {group.items.map(({ id, label, icon: Icon, countKey = id, action = false }) => {
+              const premiumOnly = id === 'search' || id === 'favorites' || id === 'downloads';
+              const locked = premiumOnly && !isPremium;
+              return (
               <button
                 type="button"
                 key={`${group.id}-${label}`}
                 className={!action && activeSection === id ? 'active' : ''}
-                aria-label={label}
+                aria-label={locked ? `${label} (Premium feature)` : label}
+                title={locked ? `${label} · Premium` : undefined}
                 aria-current={!action && activeSection === id ? 'page' : undefined}
-                onClick={() => onSelectSection(id)}
+                onClick={() => (locked ? onPremiumFeature?.(id) : onSelectSection(id))}
               >
                 <Icon size={18} />
                 <span>{label}</span>
-                {showCounts && countKey && !(isCatalogLoading && (countKey === 'movie' || countKey === 'series' || countKey === 'live')) ? (
+                {locked ? <Crown className="sidebar-premium-lock" size={13} aria-hidden="true" /> : null}
+                {showCounts && !locked && countKey && !(isCatalogLoading && (countKey === 'movie' || countKey === 'series' || countKey === 'live')) ? (
                   <small>{counts[countKey] || 0}</small>
                 ) : null}
               </button>
-            ))}
+              );
+            })}
           </div>
         ))}
       </nav>

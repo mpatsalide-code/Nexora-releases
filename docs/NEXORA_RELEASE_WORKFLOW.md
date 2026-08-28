@@ -9,18 +9,27 @@ repository is `mpatsalide-code/Nexora`; the public artifact repository is
 
 ## Automatic versioning
 
-When a related set of production changes is explicitly prepared for
-distribution:
+Audits, investigations, screenshots, documentation-only changes, experiments,
+and unfinished work must never bump the application version or create a
+release.
+
+After an approved, tested, user-facing production change is complete, Codex
+must proactively evaluate whether the change should become the next
+installable Nexora release; the user should not need to repeat “bump the
+version” or “make a release”. When a release is warranted:
 
 1. Read the current `package.json` version.
 2. Inspect the latest valid published release in `Nexora-releases`.
 3. Choose the next semantic version without reusing or decreasing a version.
-4. Use a patch bump for backward-compatible fixes and improvements.
+4. Use a PATCH bump for bug fixes and small backward-compatible improvements,
+   a MINOR bump for meaningful backward-compatible features, and a MAJOR bump
+   only for breaking compatibility changes.
 5. Update `package.json`, the lockfile, Electron metadata, generated metadata,
    artifact names, Git tags, and release titles together.
 6. Leave historical docs, migrations, screenshots, and old release records
    unchanged.
-7. Do not publish documentation-only or QA-only changes as a release.
+7. Never publish a release for documentation-only, QA-only, experimental, or
+   otherwise unfinished work.
 
 An explicitly supplied version takes precedence over automatic selection.
 
@@ -39,6 +48,10 @@ Before committing or publishing:
 
 If a release-critical gate fails, stop and report the blocker.
 
+Do not release when tests fail, package verification fails, the source cannot
+reproduce the binary, the worktree contains unexplained release-affecting
+files, secrets may be included, or GitHub authentication is unavailable.
+
 ## Packaging and publication
 
 Build artifacts only after the version bump. For macOS QA/release artifacts,
@@ -53,6 +66,11 @@ unless explicitly requested.
 After publication, verify that the previous installed version detects the new
 release through Nexora's real GitHub updater and that the new version reports
 itself as current.
+
+The source commit, tag, release artifacts, and updater result must describe the
+same version. Never force-push or rewrite history to make them match. Never
+silently sign or notarize binaries, enable Stripe Live mode, create Live
+Stripe objects, or charge customers as part of release preparation.
 
 ## Exclusions
 

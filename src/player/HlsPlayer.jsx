@@ -38,6 +38,15 @@ import {
   shouldHoldPlayerControls,
   TV_MODE_RELEASE_ENABLED,
 } from './playerUiModel.js';
+import {
+  getPlayerKeybindAction,
+  isPlayerShortcutEditableTarget,
+  normalizePlayerKeybinds,
+} from './playerKeybinds.js';
+import {
+  PLAYER_CONTROLS_HIDE_DELAY_MS,
+  shouldAutoHidePlayerChrome,
+} from './playerChromeModel.js';
 import { createLatestSeekIntent } from './transcodeSeekIntent.js';
 import { getProxyUrl } from '../services/playlistService.js';
 import { checkConnectivityNow, getIsOnline } from '../services/networkStatus.js';
@@ -460,7 +469,9 @@ function isCatchupLiveUrl(url = '') {
 
 function isHlsUrl(url = '') {
   const decodedUrl = decodeUrlForDetection(url);
-  return /\.m3u8(?:$|[?#&])/i.test(decodedUrl) || /(?:^|[?&])output=m3u8(?:$|&)/i.test(decodedUrl);
+  return /\.m3u8(?:$|[?#&])/i.test(decodedUrl)
+    || /(?:^|[?&])output=m3u8(?:$|&)/i.test(decodedUrl)
+    || /(?:^|[?&])kind=manifest(?:$|&)/i.test(decodedUrl);
 }
 
 function isDashUrl(url = '') {
@@ -1556,6 +1567,10 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
 
 export default function HlsPlayer({ user, media, settings = {}, isFavorite = false, exitRequest = null, onBack, onProgress, onChangeMedia, onUpdateSettings, onDownloadComplete, onToggleFavorite }) {
   const isMacPlatform = useMemo(() => getIsMacPlatform(), []);
+  const playerKeybinds = useMemo(
+    () => normalizePlayerKeybinds(settings?.playerKeybinds),
+    [settings?.playerKeybinds],
+  );
   const videoRef = useRef(null);
   const skipForwardIndicatorRef = useRef(null);
   const skipBackwardIndicatorRef = useRef(null);
@@ -1615,6 +1630,8 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   const advancedSupportRef = useRef(null);
   const nextEpisodeRef = useRef(null);
   const nextEpisodePromptRef = useRef(null);
+  const playerNoticeRef = useRef(null);
+  const subscriptionOpenRef = useRef(false);
   const statusRef = useRef('Preparing stream');
   const statusTextRef = useRef(null);
   const infoStatusTextRef = useRef(null);
@@ -1969,6 +1986,14 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   }, [nextEpisodePrompt]);
 
   useEffect(() => {
+    playerNoticeRef.current = playerNotice;
+  }, [playerNotice]);
+
+  useEffect(() => {
+    subscriptionOpenRef.current = subscriptionOpen;
+  }, [subscriptionOpen]);
+
+  useEffect(() => {
     let cancelled = false;
     if (!window.nexora?.getAdvancedPlaybackSupport) {
       setAdvancedSupport({
@@ -2046,6 +2071,12 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     controlsVisibleRef.current = visible;
     applyShellVisibilityClass();
   }, [applyShellVisibilityClass]);
+
+  const clearControlsHideTimer = useCallback(() => {
+    window.clearTimeout(chromeTimerRef.current);
+    chromeTimerRef.current = null;
+    chromeHideDeadlineRef.current = 0;
+  }, []);
 
   const sendMpvCommand = useCallback((command) => {
     return window.nexora?.mpvCommand?.(command);
@@ -2376,46 +2407,66 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     const now = Date.now();
     const throttled = !persist && controlsVisibleRef.current && now - lastChromeRevealRef.current < 160;
 
-    if (persist || error) {
-      chromeHideDeadlineRef.current = 0;
-      window.clearTimeout(chromeTimerRef.current);
+    window.clearTimeout(chromeTimerRef.current);
+    chromeTimerRef.current = null;
+
+    const canAutoHide = () => {
+      const video = videoRef.current;
+      const playbackActive = Boolean(
+        mpvActiveRef.current
+        || playbackActiveRef.current
+        || (video && !video.paused),
+      );
+      return shouldAutoHidePlayerChrome({
+        playing: playbackActive,
+        error: Boolean(errorRef.current),
+        panelOpen: playerPanelStateRef.current !== 'none',
+        promptOpen: Boolean(nextEpisodePromptRef.current),
+        noticeOpen: Boolean(playerNoticeRef.current || subscriptionOpenRef.current),
+      });
+    };
+
+    const hideWhenIdle = () => {
       chromeTimerRef.current = null;
-    } else {
-      chromeHideDeadlineRef.current = now + 3000;
-      if (!chromeTimerRef.current) {
-        const hideWhenIdle = () => {
-          const remaining = chromeHideDeadlineRef.current - Date.now();
-          if (remaining > 0) {
-            chromeTimerRef.current = window.setTimeout(hideWhenIdle, remaining);
-            return;
-          }
-          const focusedElement = document.activeElement;
-          const keyboardFocusInsidePlayer = Boolean(
-            focusedElement
-            && playerRootRef.current?.contains(focusedElement)
-            && focusedElement.matches?.(':focus-visible'),
-          );
-          if (shouldHoldPlayerControls({
-            panelOpen: playerPanelStateRef.current !== 'none',
-            keyboardFocusVisible: keyboardFocusInsidePlayer,
-          })) {
-            chromeHideDeadlineRef.current = Date.now() + 1000;
-            chromeTimerRef.current = window.setTimeout(hideWhenIdle, 1000);
-            return;
-          }
-          chromeTimerRef.current = null;
-          const video = videoRef.current;
-          if (mpvActiveRef.current || (video && !video.paused)) setPlayerChromeVisible(false);
-        };
-        chromeTimerRef.current = window.setTimeout(hideWhenIdle, 3000);
+      const remaining = chromeHideDeadlineRef.current - Date.now();
+      if (remaining > 0) {
+        chromeTimerRef.current = window.setTimeout(hideWhenIdle, remaining);
+        return;
       }
+      if (!canAutoHide()) {
+        chromeHideDeadlineRef.current = 0;
+        return;
+      }
+      const focusedElement = document.activeElement;
+      const keyboardFocusInsidePlayer = Boolean(
+        focusedElement
+        && playerRootRef.current?.contains(focusedElement)
+        && focusedElement.matches?.(':focus-visible'),
+      );
+      if (shouldHoldPlayerControls({
+        panelOpen: playerPanelStateRef.current !== 'none',
+        keyboardFocusVisible: keyboardFocusInsidePlayer,
+      })) {
+        chromeHideDeadlineRef.current = Date.now() + 1000;
+        chromeTimerRef.current = window.setTimeout(hideWhenIdle, 1000);
+        return;
+      }
+      chromeHideDeadlineRef.current = 0;
+      setPlayerChromeVisible(false);
+    };
+
+    if (canAutoHide()) {
+      chromeHideDeadlineRef.current = now + PLAYER_CONTROLS_HIDE_DELAY_MS;
+      chromeTimerRef.current = window.setTimeout(hideWhenIdle, PLAYER_CONTROLS_HIDE_DELAY_MS);
+    } else {
+      chromeHideDeadlineRef.current = 0;
     }
 
     if (throttled) return;
 
     lastChromeRevealRef.current = now;
     setPlayerChromeVisible(true);
-  }, [error, setPlayerChromeVisible]);
+  }, [setPlayerChromeVisible]);
 
   const markRealPlaybackStarted = useCallback(() => {
     if (!canPersistProgress) return;
@@ -3063,9 +3114,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
         transcodeLaunchInFlightRef.current = false;
       },
       clearRuntimeState: () => {
-        window.clearTimeout(chromeTimerRef.current);
-        chromeTimerRef.current = null;
-        chromeHideDeadlineRef.current = 0;
+        clearControlsHideTimer();
         transcodeSeekIntentRef.current.clear();
         transcodePipelineMetricRef.current = null;
         transcodeStartOffsetRef.current = 0;
@@ -3075,7 +3124,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       },
       completeExit: onBack,
     });
-  }, [airplayStatus?.active, castStatus?.active, mpvActive, onBack, saveCurrentProgress, setPlayerChromeVisible]);
+  }, [airplayStatus?.active, castStatus?.active, clearControlsHideTimer, mpvActive, onBack, saveCurrentProgress, setPlayerChromeVisible]);
 
   useEffect(() => {
     if (!exitRequest?.id) return;
@@ -3083,6 +3132,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   }, [closePlayer, exitRequest?.destination, exitRequest?.id]);
 
   useEffect(() => () => {
+    clearControlsHideTimer();
     if (mpvActiveRef.current) {
       void window.nexora?.stopMpvPlayback?.();
       mpvActiveRef.current = false;
@@ -3094,7 +3144,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       transcodeSeekIntentRef.current.clear();
       transcodePipelineMetricRef.current = null;
     }
-  }, []);
+  }, [clearControlsHideTimer]);
 
   useEffect(() => {
     function handleNavigationShortcut(event) {
@@ -3109,12 +3159,6 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   }, [closePlayer]);
 
   useEffect(() => {
-    function isTextEntryTarget(target) {
-      if (!target) return false;
-      const tagName = target.tagName?.toLowerCase();
-      return target.isContentEditable || ['button', 'input', 'textarea', 'select', 'a'].includes(tagName);
-    }
-
     function handlePlayerShortcut(event) {
       if (event.key === 'Escape') {
         if (playerPanel !== 'none') {
@@ -3152,7 +3196,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
         }
       }
 
-      if (isTextEntryTarget(event.target) || event.metaKey || event.altKey) return;
+      if (isPlayerShortcutEditableTarget(event.target) || event.metaKey || event.altKey) return;
 
       if (event.ctrlKey && event.key === 'ArrowLeft') {
         event.preventDefault();
@@ -3168,12 +3212,36 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
         return;
       }
 
-      if (event.ctrlKey) return;
-      if (tvModeEnabled || mpvActiveRef.current) return;
+      if (event.ctrlKey || event.shiftKey) return;
+      const action = getPlayerKeybindAction(event, playerKeybinds);
+      if (!action) return;
+
+      if (mpvActiveRef.current) {
+        event.preventDefault();
+        if (action.command === 'togglePlayback') {
+          void window.nexora?.mpvCommand?.(['cycle', 'pause']);
+          flashFeedback('play-pause', { playing: !mpvControlsRef.current?.paused });
+        } else if (action.command === 'seekForward' || action.command === 'seekBackward') {
+          const delta = action.command === 'seekForward' ? 10 : -10;
+          void window.nexora?.mpvCommand?.(['seek', delta, 'relative']);
+          flashFeedback('skip', { direction: delta > 0 ? 'forward' : 'backward', seconds: 10 });
+        } else if (action.command === 'volumeUp' || action.command === 'volumeDown') {
+          const delta = action.command === 'volumeUp' ? 5 : -5;
+          void window.nexora?.mpvCommand?.(['add', 'volume', delta]);
+          flashFeedback('volume', { percent: Math.min(1, Math.max(0, (mpvControlsRef.current?.volume || 0) + delta) / 100) });
+        } else if (action.command === 'toggleMute') {
+          void window.nexora?.mpvCommand?.(['cycle', 'mute']);
+          flashFeedback('volume', { percent: (mpvControlsRef.current?.volume || 0) / 100, muted: !mpvControlsRef.current?.muted });
+        } else if (action.command === 'toggleFullscreen') {
+          void window.nexora?.mpvCommand?.(['cycle', 'fullscreen']);
+        }
+        revealControls();
+        return;
+      }
+
       const nativeAirplayActive = airplayStatus?.active && airplayStatus.mode === 'native';
       if (nativeAirplayActive) {
-        const seekStepSeconds = event.shiftKey ? 60 : 10;
-        if (event.key === 'Backspace' || event.code === 'Space') {
+        if (action.command === 'togglePlayback') {
           event.preventDefault();
           const nextPaused = !airplayControlsRef.current.paused;
           airplayControlsRef.current.paused = nextPaused;
@@ -3182,26 +3250,49 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
           revealControls();
           return;
         }
-        if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && media.type !== 'live') {
+        if ((action.command === 'seekForward' || action.command === 'seekBackward') && media.type !== 'live') {
           event.preventDefault();
-          const delta = event.key === 'ArrowLeft' ? -seekStepSeconds : seekStepSeconds;
+          const delta = action.command === 'seekForward' ? 10 : -10;
           airplayControlsRef.current.currentTime = Math.max(0, airplayControlsRef.current.currentTime + delta);
           void sendAirplayCommand('skip', delta);
-          flashFeedback('skip', { direction: delta < 0 ? 'backward' : 'forward', seconds: seekStepSeconds });
+          flashFeedback('skip', { direction: delta < 0 ? 'backward' : 'forward', seconds: 10 });
           revealControls();
           return;
         }
+        if (action.command === 'volumeUp' || action.command === 'volumeDown') {
+          event.preventDefault();
+          const delta = action.command === 'volumeUp' ? 0.05 : -0.05;
+          const nextVolume = Math.min(1, Math.max(0, (airplayControlsRef.current.volume || 0) + delta));
+          airplayControlsRef.current.volume = nextVolume;
+          airplayControlsRef.current.muted = nextVolume === 0;
+          void sendAirplayCommand('volume', nextVolume);
+          flashFeedback('volume', { percent: nextVolume, muted: nextVolume === 0 });
+          revealControls();
+          return;
+        }
+        if (action.command === 'toggleMute') {
+          event.preventDefault();
+          const nextMuted = !airplayControlsRef.current.muted;
+          airplayControlsRef.current.muted = nextMuted;
+          void sendAirplayCommand('muted', nextMuted);
+          flashFeedback('volume', { percent: airplayControlsRef.current.volume, muted: nextMuted });
+          revealControls();
+          return;
+        }
+        if (action.command === 'toggleFullscreen') {
+          event.preventDefault();
+          void toggleFullscreen();
+          return;
+        }
       }
+
       const video = videoRef.current;
       if (!video) return;
 
-      const seekStepSeconds = event.shiftKey ? 60 : 10;
-      const volumeStep = 0.1;
-
-      if (event.key === 'Backspace' || event.code === 'Space') {
-        event.preventDefault();
+      event.preventDefault();
+      if (action.command === 'togglePlayback') {
         if (video.paused) {
-          video.play().catch(console.error);
+          void video.play().catch(() => {});
           flashFeedback('play-pause', { playing: true });
         } else {
           video.pause();
@@ -3211,80 +3302,69 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
         return;
       }
 
-      if (event.key.toLowerCase() === 'f') {
-        event.preventDefault();
-        void toggleFullscreen();
+      if (action.command === 'seekForward' || action.command === 'seekBackward') {
+        if (media.type === 'live') return;
+        const timeOffset = transcodeActiveRef.current ? transcodeStartOffsetRef.current : 0;
+        const delta = action.command === 'seekForward' ? 10 : -10;
+        const currentTime = (video.currentTime || 0) + timeOffset;
+        const duration = knownMediaDuration || video.duration + timeOffset || 0;
+        if (!Number.isFinite(duration) || duration <= 0) return;
+        const target = getSeekTarget(currentTime, delta, duration);
+        const localTarget = Math.max(0, target - timeOffset);
+        let seekableEnd = 0;
+        for (let index = 0; index < video.seekable.length; index += 1) {
+          seekableEnd = Math.max(seekableEnd, video.seekable.end(index));
+        }
+        if (transcodeActiveRef.current && (
+          (delta < 0 && target < timeOffset)
+          || (delta > 0 && localTarget > seekableEnd + 0.25)
+        )) {
+          void restartTranscodedPlayback(target);
+        } else {
+          video.currentTime = localTarget;
+        }
+        flashFeedback('skip', { direction: delta > 0 ? 'forward' : 'backward', seconds: 10 });
+        revealControls();
         return;
       }
 
-      if (event.key.toLowerCase() === 'm') {
-        event.preventDefault();
+      if (action.command === 'volumeUp' || action.command === 'volumeDown') {
+        const delta = action.command === 'volumeUp' ? 0.05 : -0.05;
+        video.volume = Math.min(1, Math.max(0, video.volume + delta));
+        video.muted = video.volume === 0;
+        flashFeedback('volume', { percent: video.volume, muted: video.muted });
+        revealControls();
+        return;
+      }
+
+      if (action.command === 'toggleMute') {
         video.muted = !video.muted;
         flashFeedback('volume', { percent: video.volume, muted: video.muted });
         revealControls();
         return;
       }
 
-      if (event.key === 'ArrowLeft') {
-        event.preventDefault();
-        if (media.type === 'live') return;
-        const timeOffset = transcodeActiveRef.current ? transcodeStartOffsetRef.current : 0;
-        const target = getSeekTarget((video.currentTime || 0) + timeOffset, -seekStepSeconds, knownMediaDuration || video.duration + timeOffset);
-        if (transcodeActiveRef.current && target < timeOffset) {
-          void restartTranscodedPlayback(target);
-        } else {
-          video.currentTime = Math.max(0, target - timeOffset);
-        }
-        flashFeedback('skip', { direction: 'backward', seconds: seekStepSeconds });
-        revealControls();
-        return;
-      }
-
-      if (event.key === 'ArrowRight') {
-        event.preventDefault();
-        if (media.type === 'live') return;
-        const timeOffset = transcodeActiveRef.current ? transcodeStartOffsetRef.current : 0;
-        const duration = knownMediaDuration || video.duration + timeOffset || 0;
-        if (!Number.isFinite(duration) || duration <= 0) return;
-        const target = getSeekTarget((video.currentTime || 0) + timeOffset, seekStepSeconds, duration);
-        let seekableEnd = 0;
-        for (let index = 0; index < video.seekable.length; index += 1) {
-          seekableEnd = Math.max(seekableEnd, video.seekable.end(index));
-        }
-        const localTarget = Math.max(0, target - timeOffset);
-        if (transcodeActiveRef.current && localTarget > seekableEnd + 0.25) {
-          void restartTranscodedPlayback(target);
-        } else {
-          video.currentTime = localTarget;
-        }
-        flashFeedback('skip', { direction: 'forward', seconds: seekStepSeconds });
-        revealControls();
-        return;
-      }
-
-      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-        event.preventDefault();
-        const direction = event.key === 'ArrowUp' ? 1 : -1;
-        video.volume = Math.min(1, Math.max(0, video.volume + direction * volumeStep));
-        video.muted = video.volume === 0;
-        flashFeedback('volume', { percent: video.volume, muted: video.muted });
+      if (action.command === 'toggleFullscreen') {
+        void toggleFullscreen();
         revealControls();
       }
     }
 
     window.addEventListener('keydown', handlePlayerShortcut);
     return () => window.removeEventListener('keydown', handlePlayerShortcut);
-  }, [airplayStatus?.active, airplayStatus?.mode, closePlayer, flashFeedback, knownMediaDuration, media.type, nextEpisodePrompt, playNextEpisode, playPreviousEpisode, playerPanel, restartTranscodedPlayback, revealControls, sendAirplayCommand, tvModeEnabled]);
+  }, [airplayStatus?.active, airplayStatus?.mode, closePlayer, flashFeedback, knownMediaDuration, media.type, nextEpisodePrompt, playNextEpisode, playPreviousEpisode, playerKeybinds, playerPanel, restartTranscodedPlayback, revealControls, sendAirplayCommand, toggleFullscreen, tvModeEnabled]);
 
   useEffect(() => () => {
-    window.clearTimeout(chromeTimerRef.current);
-  }, []);
+    clearControlsHideTimer();
+  }, [clearControlsHideTimer]);
 
   useEffect(() => {
     setSourceIndex(0);
     setSelectedQuality('Auto');
     setHlsLevels([]);
-  }, [media.id, media.streamUrl]);
+    clearControlsHideTimer();
+    setPlayerChromeVisible(true);
+  }, [clearControlsHideTimer, media.id, media.streamUrl, setPlayerChromeVisible]);
 
   useEffect(() => {
     playbackRateRef.current = playbackRate;
@@ -5179,24 +5259,30 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   }
 
   const showPlayerNotice = useCallback((notice) => {
+    playerNoticeRef.current = notice;
     setPlayerPanel('none');
+    playerPanelStateRef.current = 'none';
     setPlayerNotice(notice);
     revealControls(true);
   }, [revealControls]);
 
   function closePlayerNotice() {
+    playerNoticeRef.current = null;
     setPlayerNotice(null);
     revealControls(true);
   }
 
   const openDownloadPaywall = useCallback(() => {
     setDownloadStatus('');
+    subscriptionOpenRef.current = true;
     setSubscriptionOpen(true);
     revealControls(true);
   }, [revealControls]);
 
   function closeSubscriptionPackages() {
+    subscriptionOpenRef.current = false;
     setSubscriptionOpen(false);
+    revealControls();
   }
 
   const startDownloadFlow = useCallback(async (downloadUrl) => {
@@ -5214,6 +5300,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       setDownloadStatus('Starting download');
       const result = await window.nexora.downloadMedia({
         mediaId: media.id,
+        ownerId: user?.id || '',
         url: downloadUrl,
         title: getDownloadTitle(media),
         type: media.type === 'series' ? 'episode' : 'movie',
@@ -5226,6 +5313,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
         seasonNumber: media.seasonNumber || null,
         episodeNumber: media.episodeNumber || null,
         poster: media.seriesArtworkUrl || getArtwork(media.sourceSeries) || getArtwork(media.sourceItem) || getArtwork(media),
+        contentType: media.contentType || media.metadata?.contentType || '',
         headers: streamHeaders,
       });
 
@@ -5246,7 +5334,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     } catch (downloadError) {
       setDownloadStatus(downloadError?.message || 'Download failed');
     }
-  }, [media, onDownloadComplete, openDownloadPaywall, showPlayerNotice, streamHeaders]);
+  }, [media, onDownloadComplete, openDownloadPaywall, showPlayerNotice, streamHeaders, user?.id]);
 
   const handleDownloadMedia = useCallback(async () => {
     const downloadUrl = sourceUrl || getMediaStreamUrl(media);
@@ -5290,7 +5378,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     } catch (downloadError) {
       setDownloadStatus(downloadError?.message || 'Download failed');
     }
-  }, [canDownloadMedia, media, openDownloadPaywall, showPlayerNotice, sourceUrl, startDownloadFlow]);
+  }, [canDownloadMedia, media, openDownloadPaywall, showPlayerNotice, sourceUrl, startDownloadFlow, user?.id]);
 
   function handleBackClick(event) {
     event.preventDefault();
@@ -5366,6 +5454,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 
   const openPlayerPanel = useCallback((panel, trigger = null) => {
     if (trigger && typeof trigger.focus === 'function') playerPanelTriggerRef.current = trigger;
+    playerPanelStateRef.current = panel;
     setPlayerPanel(panel);
     setPlayerNotice(null);
     setNextEpisodePrompt(null);
@@ -5402,6 +5491,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 
   function closePlayerPanel() {
     const trigger = playerPanelTriggerRef.current;
+    playerPanelStateRef.current = 'none';
     setPlayerPanel('none');
     revealControls();
     window.requestAnimationFrame(() => trigger?.isConnected && trigger.focus?.({ preventScroll: true }));
@@ -5415,117 +5505,6 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     if (playerPanel === 'settings') return 'Settings';
     return '';
   }
-
-  useEffect(() => {
-    const handler = (event) => {
-      if (!videoRef.current) return;
-      const tag = (event.target && event.target.tagName) || '';
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
-
-      const isMpv = mpvActiveRef.current;
-      if (!isMpv && !tvModeEnabled) return;
-
-      if (event.key === 'Enter') {
-        const target = event.target;
-        if (target && typeof target.click === 'function' && ['BUTTON', 'A'].includes(tag)) {
-          event.preventDefault();
-          target.click();
-        } else {
-          event.preventDefault();
-          if (videoRef.current.paused) {
-            void videoRef.current.play().catch(() => {});
-          } else {
-            videoRef.current.pause();
-          }
-        }
-        revealControls(true);
-        return;
-      }
-
-      if (event.key === 'BrowserBack') {
-        event.preventDefault();
-        if (playerPanel && playerPanel !== 'none') {
-          closePlayerPanel();
-        } else {
-          void closePlayer();
-        }
-        return;
-      }
-
-      if (event.key === ' ' || event.code === 'Space') {
-        event.preventDefault();
-        if (isMpv) {
-          void window.nexora?.mpvCommand?.(['cycle', 'pause']);
-        } else if (videoRef.current.paused) {
-          void videoRef.current.play().catch(() => {});
-        } else {
-          videoRef.current.pause();
-        }
-        revealControls(true);
-        return;
-      }
-
-      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        event.preventDefault();
-        const step = event.shiftKey ? 60 : 10;
-        const delta = event.key === 'ArrowLeft' ? -step : step;
-        if (isMpv) {
-          void window.nexora?.mpvCommand?.(['seek', delta, 'relative']);
-        } else {
-          try {
-            const next = Math.max(0, (videoRef.current.currentTime || 0) + delta);
-            videoRef.current.currentTime = next;
-          } catch {
-            // ignore
-          }
-        }
-        revealControls(true);
-        return;
-      }
-
-      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-        event.preventDefault();
-        const delta = event.key === 'ArrowUp' ? 5 : -5;
-        if (isMpv) {
-          void window.nexora?.mpvCommand?.(['add', 'volume', delta]);
-        } else if (videoRef.current) {
-          const direction = event.key === 'ArrowUp' ? 1 : -1;
-          videoRef.current.volume = Math.min(1, Math.max(0, videoRef.current.volume + direction * 0.08));
-          videoRef.current.muted = videoRef.current.volume === 0;
-        }
-        revealControls(true);
-        return;
-      }
-
-      if (event.key === 'f' || event.key === 'F') {
-        event.preventDefault();
-        toggleFullscreen();
-        return;
-      }
-
-      if (event.key === 'm' || event.key === 'M') {
-        event.preventDefault();
-        if (isMpv) {
-          void window.nexora?.mpvCommand?.(['cycle', 'mute']);
-        } else if (videoRef.current) {
-          videoRef.current.muted = !videoRef.current.muted;
-        }
-        revealControls(true);
-        return;
-      }
-
-      if (event.key === 'Escape') {
-        if (playerPanel && playerPanel !== 'none') {
-          closePlayerPanel();
-        } else {
-          void closePlayer();
-        }
-      }
-    };
-
-    window.addEventListener('keydown', handler, { passive: false });
-    return () => window.removeEventListener('keydown', handler);
-  }, [closePlayer, playerPanel, revealControls, toggleFullscreen, tvModeEnabled]);
 
   function setPlaybackSpeed(rate) {
     if (videoRef.current) videoRef.current.playbackRate = rate;
@@ -5588,6 +5567,10 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     revealControls();
   }, [revealControls]);
 
+  const handlePlayerPointerDown = useCallback(() => {
+    revealControls();
+  }, [revealControls]);
+
   const handlePlayerFocus = useCallback(() => {
     revealControls();
   }, [revealControls]);
@@ -5637,6 +5620,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       tabIndex={-1}
       className={`hls-player content-${isSeriesContent ? 'series' : media.type === 'live' ? 'live' : 'movie'} ${isMpvPlaybackVisible ? 'engine-mpv' : 'engine-html5'} ${tvModeEnabled ? 'tv-mode' : 'desktop-mode'}`}
       onPointerMove={handlePlayerPointerMove}
+      onPointerDown={handlePlayerPointerDown}
       onFocus={handlePlayerFocus}
     >
       <video

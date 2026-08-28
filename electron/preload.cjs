@@ -76,7 +76,9 @@ function sanitizeDownloadPayload(payload = {}) {
   const safePayload = sanitizePayload(payload);
   return {
     ...safePayload,
+    ownerId: safeString(safePayload.ownerId, 240),
     url: safeHttpUrl(safePayload.url),
+    contentType: safeString(safePayload.contentType, 120),
     poster: safeHttpUrl(safePayload.poster),
     headers: sanitizeHeaders(safePayload.headers),
   };
@@ -153,63 +155,32 @@ const nexoraApi = Object.freeze({
     'nexora:playback:transcode:start-last-profile',
     safeString(profileName, 48),
   ),
-  getLibmpvPrototypeSupport: () => ipcRenderer.invoke('nexora:playback:libmpv-prototype:support'),
-  probeLibmpvPrototype: () => ipcRenderer.invoke('nexora:playback:libmpv-prototype:probe'),
-  attachLibmpvPrototype: (frame = {}) => ipcRenderer.invoke('nexora:playback:libmpv-prototype:attach', {
-    x: safeNumber(frame.x, 0, 0, 12000),
-    y: safeNumber(frame.y, 0, 0, 12000),
-    width: safeNumber(frame.width, 1, 1, 12000),
-    height: safeNumber(frame.height, 1, 1, 12000),
-  }),
-  loadLibmpvPrototype: (payload = {}) => ipcRenderer.invoke('nexora:playback:libmpv-prototype:load', {
-    url: safeHttpUrl(payload.url),
-    startTime: safeNumber(payload.startTime, 0, 0, 86400),
-    headers: sanitizeHeaders(payload.headers),
-  }),
-  setLibmpvPrototypeFrame: (frame = {}) => ipcRenderer.invoke('nexora:playback:libmpv-prototype:frame', {
-    x: safeNumber(frame.x, 0, 0, 12000),
-    y: safeNumber(frame.y, 0, 0, 12000),
-    width: safeNumber(frame.width, 1, 1, 12000),
-    height: safeNumber(frame.height, 1, 1, 12000),
-  }),
-  setLibmpvPrototypeVisible: (visible) => ipcRenderer.invoke('nexora:playback:libmpv-prototype:visible', Boolean(visible)),
-  libmpvPrototypeCommand: (action, value = 0) => ipcRenderer.invoke(
-    'nexora:playback:libmpv-prototype:command',
-    safeString(action, 32),
-    safeNumber(value, 0, 0, 86400),
-  ),
-  getLibmpvPrototypeState: () => ipcRenderer.invoke('nexora:playback:libmpv-prototype:state'),
-  destroyLibmpvPrototype: () => ipcRenderer.invoke('nexora:playback:libmpv-prototype:destroy'),
-  configureLibmpvOverlayPrototype: (payload = {}) => ipcRenderer.invoke('nexora:playback:libmpv-overlay:configure', payload),
-  onLibmpvOverlayEpisode: (callback) => {
-    if (typeof callback !== 'function') return () => {};
-    const listener = (_event, id) => callback(id);
-    ipcRenderer.on('nexora:playback:libmpv-overlay:episode', listener);
-    return () => ipcRenderer.removeListener('nexora:playback:libmpv-overlay:episode', listener);
-  },
-  onLibmpvOverlayClosed: (callback) => {
-    if (typeof callback !== 'function') return () => {};
-    const listener = () => callback();
-    ipcRenderer.on('nexora:playback:libmpv-overlay:closed', listener);
-    return () => ipcRenderer.removeListener('nexora:playback:libmpv-overlay:closed', listener);
-  },
   setDevPremiumBypass: (enabled) => ipcRenderer.invoke('nexora:dev-premium-bypass:set', Boolean(enabled)),
   downloadMedia: (payload) => ipcRenderer.invoke('nexora:download-media', sanitizeDownloadPayload(payload)),
+  retryDownload: (downloadId, ownerId) => ipcRenderer.invoke(
+    'nexora:download-retry',
+    safeString(downloadId, 240),
+    safeString(ownerId, 240),
+  ),
   cancelDownload: (mediaId) => ipcRenderer.invoke('nexora:download-cancel', safeString(mediaId, 256)),
   getDownloadStorageInfo: () => ipcRenderer.invoke('nexora:downloads:storage'),
-  inspectDownloadFiles: (filePaths = []) => ipcRenderer.invoke(
+  inspectDownloadFiles: (downloadIds = []) => ipcRenderer.invoke(
     'nexora:downloads:inspect',
-    (Array.isArray(filePaths) ? filePaths : []).slice(0, 500).map((filePath) => safeString(filePath, 4096)),
+    (Array.isArray(downloadIds) ? downloadIds : []).slice(0, 500).map((downloadId) => safeString(downloadId, 240)),
   ),
   getDownloadsPurgeNotice: () => ipcRenderer.invoke('nexora:downloads:purge-notice'),
   getLogPath: () => ipcRenderer.invoke('nexora:get-log-path'),
   logRendererError: (detail) => ipcRenderer.invoke('nexora:log-renderer-error', safeString(detail, 8000)),
   confirmDialog: (payload) => ipcRenderer.invoke('nexora:dialog:confirm', sanitizePayload(payload)),
   revealPath: (filePath) => ipcRenderer.invoke('nexora:reveal-path', safeString(filePath, 4096)),
-  deleteDownloadFile: (filePath) => ipcRenderer.invoke('nexora:delete-download-file', safeString(filePath, 4096)),
+  deleteDownloadFile: (downloadId) => ipcRenderer.invoke('nexora:delete-download-file', safeString(downloadId, 240)),
   fetchUrl: (url, options) => ipcRenderer.invoke('nexora:fetch-url', safeHttpUrl(url), sanitizeFetchOptions(options)),
   proxyUrl: (url, options) => ipcRenderer.invoke('nexora:proxy-url', safeHttpUrl(url), sanitizeProxyOptions(options)),
-  getLocalPlaybackUrl: (filePath) => ipcRenderer.invoke('nexora:local-playback-url', safeString(filePath, 4096)),
+  getLocalPlaybackUrl: (downloadId, ownerId) => ipcRenderer.invoke(
+    'nexora:local-playback-url',
+    safeString(downloadId, 240),
+    safeString(ownerId, 240),
+  ),
   castGetDevices: () => ipcRenderer.invoke('nexora:cast:get-devices'),
   castGetStatus: () => ipcRenderer.invoke('nexora:cast:get-status'),
   castScan: () => ipcRenderer.invoke('nexora:cast:scan'),

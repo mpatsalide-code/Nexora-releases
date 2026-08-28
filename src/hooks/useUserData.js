@@ -96,7 +96,7 @@ export function useUserData() {
           id: record?.id || existing?.id || `download-${event.mediaId || Date.now()}`,
           mediaId: record?.mediaId || event.mediaId || existing?.mediaId || '',
           status: record?.status || (event.status === 'completed' ? 'downloaded' : event.status) || existing?.status || 'downloading',
-          localFilePath: record?.localFilePath || event.filePath || existing?.localFilePath || '',
+          storagePath: record?.storagePath || existing?.storagePath || '',
           fileSize: record?.fileSize || event.bytesDownloaded || existing?.fileSize || 0,
           percent: Number.isFinite(record?.percent)
             ? record.percent

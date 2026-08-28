@@ -395,7 +395,7 @@ export default function FavoritesSection({
         <div className="watchlist-heading">
           <span className="watchlist-kicker"><Bookmark size={14} fill="currentColor" /> My collection</span>
           <h1>Watchlist</h1>
-          <p>Keep your saved Movies, Series and Live TV close at hand.</p>
+          <p>Your saved Movies, Series and Live TV — all in one place.</p>
         </div>
         {normalizedFavorites.length ? (
           <button
@@ -410,8 +410,10 @@ export default function FavoritesSection({
       </header>
 
       <div className="watchlist-summary-bar">
-        <span><Heart size={13} fill="currentColor" /> {countsByType.all} saved</span>
-        <span>Updated instantly when you save or remove a title.</span>
+        <span className="watchlist-summary-total"><Heart size={14} fill="currentColor" /> {countsByType.all} Saved</span>
+        <span><strong>Movies</strong> {countsByType.movie}</span>
+        <span><strong>Series</strong> {countsByType.series}</span>
+        <span><strong>Live TV</strong> {countsByType.live}</span>
       </div>
 
       <div className="watchlist-tabs" role="tablist" aria-label="Watchlist content type">
@@ -460,17 +462,16 @@ export default function FavoritesSection({
       ) : (
         <div className="watchlist-empty">
           <span className="watchlist-empty-icon"><Heart size={28} /></span>
-          <span className="watchlist-empty-eyebrow">Your saved collection</span>
-          <h2>{normalizedFavorites.length ? `No ${WATCHLIST_FILTERS.find((filter) => filter.id === activeFilter)?.label} saved` : 'Your Watchlist is ready for you'}</h2>
+          <h2>{normalizedFavorites.length ? `No ${WATCHLIST_FILTERS.find((filter) => filter.id === activeFilter)?.label} saved` : 'Your Watchlist is empty'}</h2>
           <p>
             {normalizedFavorites.length
               ? 'Choose another category or save more titles while browsing.'
-              : 'Saved Movies, Series and Live TV will appear here as you build your collection.'}
+              : 'Save Movies, Series and Live TV and they’ll appear here.'}
           </p>
           {onBrowse ? (
             <button type="button" className="watchlist-browse-button" onClick={onBrowse}>
               <Film size={15} />
-              Browse library
+              Browse Movies
             </button>
           ) : null}
         </div>

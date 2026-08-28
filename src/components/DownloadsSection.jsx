@@ -76,13 +76,14 @@ function getStatus(download, fileState) {
   return { id: status || 'unavailable', label: 'Unavailable', tone: 'warning' };
 }
 
-async function localPlaybackUrl(filePath = '') {
-  const value = String(filePath || '').trim();
-  if (!value || !window.nexora?.getLocalPlaybackUrl) return '';
-  return (await window.nexora.getLocalPlaybackUrl(value)) || '';
+async function localPlaybackUrl(downloadId = '', ownerId = '') {
+  const safeDownloadId = String(downloadId || '').trim();
+  const safeOwnerId = String(ownerId || '').trim();
+  if (!safeDownloadId || !safeOwnerId || !window.nexora?.getLocalPlaybackUrl) return '';
+  return (await window.nexora.getLocalPlaybackUrl(safeDownloadId, safeOwnerId)) || '';
 }
 
-async function downloadToMedia(download) {
+async function downloadToMedia(download, ownerId) {
   const isEpisode = download.type === 'episode';
   return {
     id: download.id,
@@ -95,7 +96,7 @@ async function downloadToMedia(download) {
     episodeTitle: isEpisode ? download.title || '' : '',
     subtitle: 'Downloaded',
     category: 'Offline',
-    streamUrl: await localPlaybackUrl(download.localFilePath),
+    streamUrl: await localPlaybackUrl(download.id, ownerId),
     logoUrl: download.poster || '',
     coverUrl: download.poster || '',
     posterUrl: download.poster || '',
@@ -103,7 +104,7 @@ async function downloadToMedia(download) {
     languageCode: download.version || '',
     metadata: {
       offline: true,
-      localFilePath: download.localFilePath,
+      downloadId: download.id,
       languageName: download.language || '',
       languageCode: download.version || '',
     },
@@ -149,7 +150,7 @@ const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, o
   const progress = getProgress(download);
   const isActive = ACTIVE_STATUSES.has(status.id);
   const canPlay = status.id === 'completed';
-  const canRetry = status.id === 'failed' && Boolean(download.sourceUrl);
+  const canRetry = status.id === 'failed' && Boolean(window.nexora?.retryDownload);
 
   return (
     <article className={`downloads-row is-${status.tone}`}>
@@ -193,7 +194,7 @@ const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, o
   );
 });
 
-export default function DownloadsSection({ downloads = [], settings = {}, onPlayOffline, onDeleteDownload, onRequestUpgrade }) {
+export default function DownloadsSection({ downloads = [], settings = {}, userId = '', onPlayOffline, onDeleteDownload, onRequestUpgrade }) {
   const [storageInfo, setStorageInfo] = useState(null);
   const [purgeNotice, setPurgeNotice] = useState(null);
   const [fileStates, setFileStates] = useState(new Map());
@@ -207,8 +208,8 @@ export default function DownloadsSection({ downloads = [], settings = {}, onPlay
   ), [downloads]);
   const visibleDownloads = useMemo(() => sortedDownloads.slice(0, visibleCount), [sortedDownloads, visibleCount]);
   const fileInspectionPayload = useMemo(() => JSON.stringify(downloads
-    .filter((download) => COMPLETE_STATUSES.has(String(download.status || 'downloaded').toLowerCase()) && download.localFilePath)
-    .map((download) => ({ id: download.id, localFilePath: download.localFilePath }))), [downloads]);
+    .filter((download) => COMPLETE_STATUSES.has(String(download.status || 'downloaded').toLowerCase()))
+    .map((download) => download.id)), [downloads]);
   const stateCounts = useMemo(() => downloads.reduce((counts, download) => {
     const status = getStatus(download, fileStates.get(download.id));
     counts[status.id] = (counts[status.id] || 0) + 1;
@@ -230,10 +231,10 @@ export default function DownloadsSection({ downloads = [], settings = {}, onPlay
       setFileStates(new Map());
       return () => { cancelled = true; };
     }
-    window.nexora.inspectDownloadFiles(completed.map((download) => download.localFilePath))
+    window.nexora.inspectDownloadFiles(completed)
       .then((states) => {
         if (cancelled) return;
-        setFileStates(new Map(completed.map((download, index) => [download.id, states?.[index] || null])));
+        setFileStates(new Map(completed.map((downloadId, index) => [downloadId, states?.[index] || null])));
       })
       .catch(() => { if (!cancelled) setFileStates(new Map()); });
     return () => { cancelled = true; };
@@ -249,7 +250,7 @@ export default function DownloadsSection({ downloads = [], settings = {}, onPlay
 
   async function playDownload(download) {
     setActionError('');
-    const media = await downloadToMedia(download);
+    const media = await downloadToMedia(download, userId);
     if (!media.streamUrl) {
       setFileStates((current) => new Map(current).set(download.id, { managed: true, exists: false }));
       setActionError(`“${getDownloadTitle(download)}” is no longer available on this device.`);
@@ -270,8 +271,8 @@ export default function DownloadsSection({ downloads = [], settings = {}, onPlay
     });
     if (!confirmation?.confirmed) return;
 
-    if (download.localFilePath && window.nexora?.deleteDownloadFile) {
-      const result = await window.nexora.deleteDownloadFile(download.localFilePath);
+    if (window.nexora?.deleteDownloadFile) {
+      const result = await window.nexora.deleteDownloadFile(download.id);
       if (!result?.ok) {
         setActionError(result?.error || 'Nexora could not remove that download.');
         return;
@@ -286,23 +287,8 @@ export default function DownloadsSection({ downloads = [], settings = {}, onPlay
   }
 
   async function retryDownload(download) {
-    if (!download.sourceUrl || !window.nexora?.downloadMedia) return;
-    await window.nexora.downloadMedia({
-      mediaId: download.mediaId || download.id,
-      downloadId: download.id,
-      url: download.sourceUrl,
-      title: getDownloadTitle(download),
-      type: download.type,
-      seriesTitle: download.seriesTitle || '',
-      cleanTitle: download.cleanTitle || download.title || '',
-      language: download.language || '',
-      version: download.version || '',
-      seasonNumber: download.seasonNumber || null,
-      episodeNumber: download.episodeNumber || null,
-      durationSeconds: download.durationSeconds || 0,
-      poster: download.poster || '',
-      headers: download.headers || {},
-    });
+    if (!window.nexora?.retryDownload) return;
+    await window.nexora.retryDownload(download.id, userId);
   }
 
   return (

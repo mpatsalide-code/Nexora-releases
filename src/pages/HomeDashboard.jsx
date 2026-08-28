@@ -82,6 +82,11 @@ import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
 import { invalidateCatalogSearchIndex } from '../hooks/useCatalogSearch.js';
 import { clearCatalogSearchTextCache } from '../services/catalogSearchTextCache.js';
 import { createWatchlistResolverMaps } from '../services/watchlistService.js';
+import {
+  getPremiumFeatureContext,
+  isPremiumFeatureEnabled,
+  isPremiumOnlySection,
+} from '../services/premiumFeatureGate.js';
 
 const DOWNLOADS_DESKTOP_REQUIRED_MESSAGE = 'Run Nexora in Electron to save this item for offline playback.';
 const NO_DOWNLOAD_SOURCE_MESSAGE = 'This item does not expose a downloadable movie or episode stream.';
@@ -200,18 +205,24 @@ function HomeDashboard({
   const [selectedMovie, setSelectedMovie] = useState(null);
   const [selectedSeries, setSelectedSeries] = useState(null);
   const [activeModal, setActiveModal] = useState('none');
+  const [premiumContext, setPremiumContext] = useState('');
   const [settingsResetToken, setSettingsResetToken] = useState(0);
   const [settingsInitialTab, setSettingsInitialTab] = useState('general');
   const premiumOriginSectionRef = useRef('home');
   const currentSection = ['home', 'movie', 'series', 'live', 'favorites', 'downloads', 'search', 'settings'].includes(activeSection) ? activeSection : 'home';
+  const premiumEnabled = isPremiumFeatureEnabled(
+    userData?.settings || {},
+    isDevPremiumBypassEnabled(),
+  );
 
-  const openPremiumUpgrade = useCallback(() => {
-    premiumOriginSectionRef.current = currentSection;
+  const openPremiumUpgrade = useCallback((context = '', originSection = currentSection) => {
+    premiumOriginSectionRef.current = originSection;
     clearTransientSettingsNavigationState();
     const originHistoryState = { ...window.history.state };
     delete originHistoryState[PREMIUM_HISTORY_KEY];
     window.history.replaceState(originHistoryState, '');
     window.history.pushState({ ...originHistoryState, [PREMIUM_HISTORY_KEY]: true }, '');
+    setPremiumContext(context);
     setActiveModal('premium');
   }, [currentSection]);
 
@@ -221,6 +232,7 @@ function HomeDashboard({
       return;
     }
     setActiveModal('none');
+    setPremiumContext('');
     const returnSection = premiumOriginSectionRef.current;
     if (returnSection !== currentSection) onSectionChange(returnSection);
   }, [currentSection, onSectionChange]);
@@ -799,7 +811,7 @@ function HomeDashboard({
     const downloadUrl = getDownloadStreamUrl(media);
 
     if (!hasActiveNexoraPlusPackage(settings) && !isDevPremiumBypassEnabled()) {
-      openPremiumUpgrade();
+      openPremiumUpgrade('downloads');
       return;
     }
 
@@ -816,6 +828,7 @@ function HomeDashboard({
     try {
       const result = await window.nexora.downloadMedia({
         mediaId: media.id,
+        ownerId: user?.id || '',
         url: downloadUrl,
         title: getDownloadTitle(media),
         type: media.type === 'series' ? 'episode' : 'movie',
@@ -828,12 +841,13 @@ function HomeDashboard({
         seasonNumber: media.seasonNumber || null,
         episodeNumber: media.episodeNumber || null,
         durationSeconds: Number(media.durationSeconds || media.duration || media.metadata?.durationSeconds || 0) || 0,
+        contentType: media.contentType || media.metadata?.contentType || '',
         poster: getDownloadPoster(media),
         headers: getDownloadHeaders(media),
       });
 
       if (result?.requiresPlus) {
-        openPremiumUpgrade();
+        openPremiumUpgrade('downloads');
         return;
       }
 
@@ -851,11 +865,15 @@ function HomeDashboard({
   }, [addDownloadRecord, getPlayableContext, openPremiumUpgrade, settings, showToast]);
 
   const toggleGroupedFavorite = useCallback((item) => {
+    if (!premiumEnabled) {
+      openPremiumUpgrade('watchlist');
+      return;
+    }
     const itemKey = getFavoriteKey(item);
     const idMatch = favoriteLookup.byId.get(item.id);
     const existingFavorite = favoriteLookup.byKey.get(itemKey) || (getFavoriteKey(idMatch) === itemKey ? idMatch : null);
     toggleFavoriteItem(existingFavorite || item);
-  }, [favoriteLookup, toggleFavoriteItem]);
+  }, [favoriteLookup, openPremiumUpgrade, premiumEnabled, toggleFavoriteItem]);
 
   const isGroupedFavorite = useCallback((item) => {
     if (!item) return false;
@@ -869,6 +887,10 @@ function HomeDashboard({
   }, []);
 
   const handleSelectSection = useCallback((section) => {
+    if (!premiumEnabled && isPremiumOnlySection(section)) {
+      openPremiumUpgrade(getPremiumFeatureContext(section));
+      return;
+    }
     setSelectedMovie(null);
     setSelectedSeries(null);
     if (section === 'settings' && currentSection !== 'settings') {
@@ -880,7 +902,13 @@ function HomeDashboard({
       setSettingsResetToken((value) => value + 1);
     }
     onSectionChange(section);
-  }, [currentSection, onSectionChange]);
+  }, [currentSection, onSectionChange, openPremiumUpgrade, premiumEnabled]);
+
+  useEffect(() => {
+    if (premiumEnabled || activeModal === 'premium' || !isPremiumOnlySection(currentSection)) return;
+    openPremiumUpgrade(getPremiumFeatureContext(currentSection), 'home');
+    onSectionChange('home');
+  }, [activeModal, currentSection, onSectionChange, openPremiumUpgrade, premiumEnabled]);
 
   const openAccountSettings = useCallback(() => {
     setSelectedMovie(null);
@@ -1045,8 +1073,10 @@ function HomeDashboard({
       activeSection={currentSection}
       counts={counts}
       isCatalogLoading={isCatalogLoading}
+      isPremium={premiumEnabled}
       nexoraTheme={nexoraTheme}
       onOpenPremium={openPremiumUpgrade}
+      onPremiumFeature={(feature) => openPremiumUpgrade(feature === 'favorites' ? 'watchlist' : feature)}
       onOpenBugReport={() => setActiveModal('bug-report')}
       onSelectSection={handleSelectSection}
     />
@@ -1130,15 +1160,16 @@ function HomeDashboard({
               onSelectMovie={handleSelectMovie}
               onSelectSeries={handleSelectSeries}
               onToggleFavorite={toggleGroupedFavorite}
-              onBrowse={() => handleSelectSection('home')}
+              onBrowse={() => handleSelectSection('movie')}
             />
           ) : currentSection === 'downloads' ? (
             <DownloadsSection
               downloads={downloads}
               settings={settings}
+              userId={user?.id || ''}
               onPlayOffline={onPlay}
               onDeleteDownload={removeDownloadRecord}
-              onRequestUpgrade={openPremiumUpgrade}
+              onRequestUpgrade={() => openPremiumUpgrade('downloads')}
             />
           ) : currentSection === 'settings' ? (
             <SettingsSection
@@ -1206,6 +1237,7 @@ function HomeDashboard({
           <PremiumUpgradeModal
             user={user}
             settings={settings}
+            context={premiumContext}
             onClose={closePremiumUpgrade}
             onUpdateSettings={updateSettings}
           />

@@ -314,7 +314,10 @@ function proxyRequest(req, res, targetUrl, redirectCount = 0) {
   upstream.end();
 }
 
-function getLocalContentType(filePath) {
+function getLocalContentType(filePath, kind = '', contentType = '') {
+  if (kind === 'manifest') return 'application/vnd.apple.mpegurl';
+  if (kind === 'segment') return 'application/octet-stream';
+  if (contentType && /^[\w.+-]+\/[\w.+-]+$/.test(contentType)) return contentType;
   switch (path.extname(filePath).toLowerCase()) {
     case '.m3u8':
       return 'application/vnd.apple.mpegurl';
@@ -351,10 +354,10 @@ function resolveSafeLocalPath(allowedRoot, requestedPath) {
 // Downloaded HLS manifests reference segments as bare filenames in the same
 // folder (see downloadHlsToFolder in electron/main.cjs). The browser resolves
 // relative URIs against the manifest's own URL path, which breaks for our
-// `/local?path=...` query-string scheme, so segment references are rewritten
-// to absolute /local URLs here, the same way rewriteManifest() does for
+// opaque playback-grant scheme, so segment references are rewritten to
+// token-scoped /local URLs here, the same way rewriteManifest() does for
 // remote streams.
-function rewriteLocalManifest(text, requestedDir) {
+function rewriteLocalManifest(text, requestedDir, token) {
   return text
     .split(/\r?\n/)
     .map((line) => {
@@ -362,36 +365,38 @@ function rewriteLocalManifest(text, requestedDir) {
       if (!trimmed) return line;
       if (trimmed.startsWith('#')) {
         return line.replace(/URI="([^"]+)"/g, (_match, filename) => (
-          `URI="/local?path=${encodeURIComponent(path.join(requestedDir, filename))}"`
+          `URI="/local?token=${encodeURIComponent(token)}&entry=${encodeURIComponent(path.join(requestedDir, filename))}&kind=segment"`
         ));
       }
-      return `/local?path=${encodeURIComponent(path.join(requestedDir, trimmed))}`;
+      return `/local?token=${encodeURIComponent(token)}&entry=${encodeURIComponent(path.join(requestedDir, trimmed))}&kind=segment`;
     })
     .join('\n');
 }
 
-async function serveLocalFile(req, res, allowedRoot, requestedPath, encryptionKey) {
-  const filePath = resolveSafeLocalPath(allowedRoot, requestedPath);
-  if (!filePath) {
-    writeJson(res, 403, { error: 'This path is outside the downloads folder.' });
+async function serveLocalFile(req, res, allowedRoot, token, entry, kind, resolveLocalRequest) {
+  if (!resolveLocalRequest) {
+    writeJson(res, 403, { error: 'Offline playback is unavailable.' });
     return;
   }
 
-  // Format-detected, not forced: files downloaded before encryption shipped
-  // have no header and are served exactly as before. Only files with a
-  // valid header (and only when we actually have the device key available
-  // to decrypt them) take the decryption path.
-  let encHeader = null;
-  if (encryptionKey) {
-    encHeader = await downloadEncryption.readHeader(filePath).catch(() => null);
+  const grant = await resolveLocalRequest(token, entry);
+  const filePath = grant?.filePath || '';
+  const encryptionKey = grant?.encryptionKey;
+  if (!filePath || !encryptionKey || !resolveSafeLocalPath(allowedRoot, path.relative(allowedRoot, filePath))) {
+    writeJson(res, 403, { error: 'This download is unavailable for the current account.' });
+    return;
   }
 
-  if (path.extname(filePath).toLowerCase() === '.m3u8') {
+  const encHeader = await downloadEncryption.readHeader(filePath).catch(() => null);
+  if (!encHeader) {
+    writeJson(res, 409, { error: 'This download failed its integrity check.' });
+    return;
+  }
+
+  if (kind === 'manifest') {
     try {
-      const text = encHeader
-        ? (await downloadEncryption.decryptWholeFile(filePath, encHeader, encryptionKey)).toString('utf8')
-        : await fs.promises.readFile(filePath, 'utf8');
-      const rewritten = rewriteLocalManifest(text, path.dirname(requestedPath));
+      const text = (await downloadEncryption.decryptWholeFile(filePath, encHeader, encryptionKey)).toString('utf8');
+      const rewritten = rewriteLocalManifest(text, path.dirname(entry || grant.entry || ''), token);
       res.writeHead(200, {
         'Content-Type': 'application/vnd.apple.mpegurl',
         'Content-Length': Buffer.byteLength(rewritten),
@@ -400,7 +405,7 @@ async function serveLocalFile(req, res, allowedRoot, requestedPath, encryptionKe
       });
       res.end(req.method === 'HEAD' ? undefined : rewritten);
     } catch {
-      writeJson(res, 404, { error: 'Downloaded file was not found.' });
+      writeJson(res, 409, { error: 'This download failed its integrity check.' });
     }
     return;
   }
@@ -411,18 +416,12 @@ async function serveLocalFile(req, res, allowedRoot, requestedPath, encryptionKe
       return;
     }
 
-    // For encrypted files, the size that matters to the browser/hls.js is
-    // the original plaintext size, not the larger on-disk size (which
-    // includes per-chunk IV/tag overhead).
-    const contentSize = encHeader ? encHeader.originalSize : stats.size;
-    const contentType = getLocalContentType(filePath);
+    const contentSize = encHeader.originalSize;
+    const contentType = getLocalContentType(filePath, kind, grant.contentType);
     const range = req.headers.range;
 
     function pipeRange(start, end) {
-      if (encHeader) {
-        return downloadEncryption.createDecryptedRangeStream(filePath, encHeader, encryptionKey, start, end).pipe(res);
-      }
-      return fs.createReadStream(filePath, { start, end }).pipe(res);
+      return downloadEncryption.createDecryptedRangeStream(filePath, encHeader, encryptionKey, start, end).pipe(res);
     }
 
     if (!range) {
@@ -470,7 +469,7 @@ async function serveLocalFile(req, res, allowedRoot, requestedPath, encryptionKe
   });
 }
 
-function createProxyServer(allowedLocalRoot = '', encryptionKey = null) {
+function createProxyServer(allowedLocalRoot = '', { resolveLocalRequest = null } = {}) {
   return http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range');
@@ -490,12 +489,14 @@ function createProxyServer(allowedLocalRoot = '', encryptionKey = null) {
     }
 
     if (requestUrl.pathname === '/local') {
-      const requestedPath = requestUrl.searchParams.get('path');
-      if (!requestedPath) {
-        writeJson(res, 400, { error: 'Missing path query parameter.' });
+      const token = requestUrl.searchParams.get('token');
+      const entry = requestUrl.searchParams.get('entry') || '';
+      const kind = requestUrl.searchParams.get('kind') || 'media';
+      if (!token) {
+        writeJson(res, 403, { error: 'Offline playback authorization is required.' });
         return;
       }
-      serveLocalFile(req, res, allowedLocalRoot, requestedPath, encryptionKey).catch((error) => {
+      serveLocalFile(req, res, allowedLocalRoot, token, entry, kind, resolveLocalRequest).catch((error) => {
         writeJson(res, 500, { error: error.message || 'Failed to serve local file.' });
       });
       return;
@@ -527,8 +528,8 @@ function createProxyServer(allowedLocalRoot = '', encryptionKey = null) {
   });
 }
 
-function startProxyServer({ port = DEFAULT_PORT, host = '127.0.0.1', quiet = false, allowedLocalRoot = '', encryptionKey = null } = {}) {
-  const server = createProxyServer(allowedLocalRoot, encryptionKey);
+function startProxyServer({ port = DEFAULT_PORT, host = '127.0.0.1', quiet = false, allowedLocalRoot = '', resolveLocalRequest = null } = {}) {
+  const server = createProxyServer(allowedLocalRoot, { resolveLocalRequest });
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);

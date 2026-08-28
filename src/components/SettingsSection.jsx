@@ -6,6 +6,7 @@ import {
   Crown,
   Download,
   Info,
+  Keyboard,
   KeyRound,
   Languages,
   LockKeyhole,
@@ -26,6 +27,16 @@ import { NEXORA_THEME_OPTIONS, normalizeNexoraTheme } from '../services/themeSer
 import { getPremiumPlanDisplayName } from '../services/premiumPlanLabels.js';
 import NexoraWordmark from './NexoraWordmark.jsx';
 import {
+  DEFAULT_PLAYER_KEYBINDS,
+  PLAYER_KEYBIND_ACTIONS,
+  createPlayerKeybindSettings,
+  formatPlayerKey,
+  getPlayerKeybindConflict,
+  isValidPlayerKey,
+  keyEventToPlayerKey,
+  normalizePlayerKeybinds,
+} from '../player/playerKeybinds.js';
+import {
   createParentalPinRecord,
   hasActiveNexoraPlusPackage,
   hasParentalPin,
@@ -42,6 +53,7 @@ const SETTINGS_TABS = [
   { id: 'subtitles', label: 'Subtitles' },
   { id: 'account', label: 'Account' },
   { id: 'premium', label: 'Premium' },
+  { id: 'keybinds', label: 'Keybinds' },
   { id: 'about', label: 'About' },
 ];
 
@@ -118,6 +130,119 @@ function SettingsToggle({ checked, label, onChange }) {
       <span aria-hidden="true" />
       <small>{checked ? 'On' : 'Off'}</small>
     </button>
+  );
+}
+
+function KeybindsSection({ value, onChange }) {
+  const [capturingActionId, setCapturingActionId] = useState('');
+  const [captureError, setCaptureError] = useState('');
+  const captureButtonRef = useRef(null);
+  const keybinds = useMemo(() => normalizePlayerKeybinds(value), [value]);
+
+  useEffect(() => {
+    if (!capturingActionId) return undefined;
+
+    const handleCapture = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+
+      if (event.key === 'Escape') {
+        setCapturingActionId('');
+        setCaptureError('');
+        return;
+      }
+
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+        setCaptureError('Use one key without Command, Control, Option, or Shift.');
+        return;
+      }
+
+      const nextKey = keyEventToPlayerKey(event);
+      if (!nextKey || !isValidPlayerKey(nextKey)) {
+        setCaptureError('That key cannot be used for a Player shortcut.');
+        return;
+      }
+
+      const conflict = getPlayerKeybindConflict(capturingActionId, nextKey, keybinds);
+      if (conflict) {
+        setCaptureError(`${formatPlayerKey(nextKey)} is already assigned to ${conflict.label}.`);
+        return;
+      }
+
+      onChange?.(createPlayerKeybindSettings({
+        ...keybinds.bindings,
+        [capturingActionId]: nextKey,
+      }));
+      setCapturingActionId('');
+      setCaptureError('');
+    };
+
+    window.addEventListener('keydown', handleCapture, true);
+    return () => window.removeEventListener('keydown', handleCapture, true);
+  }, [capturingActionId, keybinds, onChange]);
+
+  useEffect(() => {
+    if (!capturingActionId) return undefined;
+    const frame = window.requestAnimationFrame(() => captureButtonRef.current?.focus?.({ preventScroll: true }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [capturingActionId]);
+
+  function resetToDefaults() {
+    if (!window.confirm('Reset all Player shortcuts to their defaults?')) return;
+    onChange?.(createPlayerKeybindSettings(DEFAULT_PLAYER_KEYBINDS));
+    setCapturingActionId('');
+    setCaptureError('');
+  }
+
+  const groups = ['Playback', 'Audio', 'Display'];
+  return (
+    <div className="settings-keybinds" aria-label="Keyboard shortcuts">
+      <div className="settings-keybinds-header">
+        <div>
+          <span className="settings-subview-symbol" aria-hidden="true"><Keyboard size={20} /></span>
+          <p className="reference-page-kicker">Keybinds</p>
+          <h2>Keyboard shortcuts</h2>
+          <p>Customize keyboard controls for the Nexora player.</p>
+        </div>
+        <button type="button" className="settings-row-action" onClick={resetToDefaults}>Reset to defaults</button>
+      </div>
+      {groups.map((group) => (
+        <section className="settings-keybind-group" key={group} aria-labelledby={`settings-keybind-${group.toLowerCase()}`}>
+          <h3 id={`settings-keybind-${group.toLowerCase()}`}>{group}</h3>
+          {PLAYER_KEYBIND_ACTIONS.filter((action) => action.group === group).map((action) => {
+            const capturing = capturingActionId === action.id;
+            return (
+              <div className="settings-keybind-row" key={action.id}>
+                <span>{action.label}</span>
+                <button
+                  ref={capturing ? captureButtonRef : null}
+                  type="button"
+                  className={`settings-keybind-button${capturing ? ' is-capturing' : ''}`}
+                  onClick={() => {
+                    setCaptureError('');
+                    setCapturingActionId(action.id);
+                  }}
+                  aria-label={`${action.label}: ${capturing ? 'Press a key' : formatPlayerKey(keybinds.bindings[action.id])}`}
+                >
+                  {capturing ? 'Press a key…' : formatPlayerKey(keybinds.bindings[action.id])}
+                </button>
+                {capturing ? (
+                  <button
+                    type="button"
+                    className="settings-keybind-cancel"
+                    onClick={() => { setCapturingActionId(''); setCaptureError(''); }}
+                  >
+                    Cancel
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+        </section>
+      ))}
+      {captureError ? <p className="settings-form-message error" role="alert">{captureError}</p> : null}
+    </div>
   );
 }
 
@@ -523,6 +648,15 @@ function SettingsSection({
     );
   }
 
+  function renderKeybinds() {
+    return (
+      <KeybindsSection
+        value={settings?.playerKeybinds}
+        onChange={(playerKeybinds) => onUpdateSettings?.({ playerKeybinds })}
+      />
+    );
+  }
+
   function renderSources() {
     return (
       <Suspense fallback={<div className="settings-source-loading" role="status">Loading source management…</div>}>
@@ -597,7 +731,7 @@ function SettingsSection({
         <SettingsRow
           icon={Crown}
           title={premiumEnabled ? 'Nexora Premium' : 'Nexora Free'}
-          detail="Premium covers Nexora application features only. It does not include IPTV channels, movies, or series."
+          detail="Premium includes offline downloads, Watchlist & Favorites, Universal Search, and other Nexora tools. It does not include IPTV channels, movies, or series."
         >
           <span className="settings-plan-badge"><Crown size={14} /> {premiumEnabled ? 'Active' : 'Free'}</span>
         </SettingsRow>
@@ -829,6 +963,7 @@ function SettingsSection({
         {activeTab === 'subtitles' ? renderSubtitles() : null}
         {activeTab === 'account' ? renderAccount() : null}
         {activeTab === 'premium' ? renderPremium() : null}
+        {activeTab === 'keybinds' ? renderKeybinds() : null}
         {activeTab === 'about' ? renderAbout() : null}
       </section>
       {renderUpdateConfirmation()}

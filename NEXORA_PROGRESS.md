@@ -6767,6 +6767,148 @@ charge, or production payment was created.
 Live mode, create live billing objects, charge customers, sign/notarize the
 desktop app, publish a release, or begin another phase.**
 
+## Post-QA — Player Auto-Hide + Customizable Keybinds
+
+**SOURCE IMPLEMENTATION COMPLETE; PACKAGED QA PARTIAL (2026-08-28).**
+
+This pass is limited to Player interaction and Settings → Keybinds. Playback
+engines, FFmpeg-HLS routing, Series normalization, Watchlist identity,
+Downloads encryption, Sources, EPG, authentication, billing, branding, and
+the favicon were not redesigned or migrated.
+
+### Player controls
+
+- Replaced the competing/indefinite chrome behavior with one authoritative
+  inactivity timer (`chromeTimerRef`) and a five-second
+  (`5000 ms`) hide delay.
+- Pointer movement, pointer-down/click, focus, and valid Player shortcuts
+  reveal controls and restart the timer.
+- Paused playback, playback errors, open Player panels/notices, the next
+  episode prompt, and upgrade overlays keep controls available.
+- Timer state is cleared on media changes, Player exit, route cleanup,
+  fullscreen/exit cleanup, and component unmount.
+- Existing `controls-hidden` cursor behavior is retained so the cursor is
+  hidden while it remains stationary over hidden video chrome.
+
+### Customizable keybinds
+
+- Added `src/player/playerKeybinds.js` as the centralized versioned binding
+  model and action map.
+- Added Settings → Keybinds with capture, friendly key labels, conflict
+  detection, cancel, and Reset to defaults.
+- Preferences persist through the existing settings persistence path under
+  `settings.playerKeybinds`; no cloud or credential storage was introduced.
+- Defaults are Space/K play-pause, Arrow/J/L ±10-second seek, ArrowUp/Down
+  ±5% volume, M mute, and F fullscreen toggle.
+- Player keyboard dispatch is shared across native/FFmpeg-HLS/Series/Live/
+  downloaded paths where the current engine supports the action.
+- Editable fields, focused sliders/menus, and modified system shortcuts are
+  excluded from global Player handling.
+
+### Validation
+
+- Focused Player/interaction regression set: **91/91 passed**.
+- Full active Node suite: **151/151 passed**.
+- Production-scoped ESLint: **PASS**.
+- Production build: **PASS — 2,344 modules**.
+- `git diff --check`: **PASS**.
+- Fresh unsigned macOS arm64 QA package:
+  `/private/tmp/nexora-keybinds-20260828-final/`.
+- Phase 11 package verifier: **PASS** (`forbiddenEntries=0`).
+- QA artifacts:
+  - `Nexora-0.1.10-mac-arm64.dmg` — `149,526,725` bytes —
+    SHA-256
+    `f1868eb3e9fb5aaecea8c6e43d7164e45fc9c0b3d034c0ae4a97b49854683c89`
+  - `Nexora-0.1.10-mac-arm64.zip` — `149,125,076` bytes —
+    SHA-256
+    `a3516a483b9359fd1334166d924c4bbccbdb1f34cffc8450df7f64f53e56bbfe`
+- Packaged renderer smoke check: **PASS**; the bundle loaded from
+  `file://.../app.asar/dist/index.html`.
+- Packaged authenticated Player/Live/download-mode QA: **NOT CLAIMED**. The
+  isolated QA bundle opened at Login and no credentials were entered or
+  fabricated; native/FFmpeg/Series/Live/download behavior remains covered by
+  existing automated contracts but should receive a real authenticated smoke
+  pass before a release.
+
+No release version was bumped or published in this pass; the local/package
+version remains `0.1.10` pending a separate release decision.
+
+## Premium / Search / Watchlist Entitlement Update
+
+**IMPLEMENTED — RELEASE BLOCKED BY PRE-EXISTING SOURCE REPRODUCIBILITY ISSUE
+(2026-08-28).**
+
+### Product behavior
+
+- Premium Weekly, Monthly, and Annual retain the same single entitlement.
+- All three plan cards now share the same feature list:
+  `Full Premium access`, `Offline downloads`, `Watchlist & Favorites`,
+  `Universal Search`, and `Cancel anytime`.
+- Search, Watchlist, and Downloads remain visible to Free users with subtle
+  Premium crown indicators.
+- Free users are routed to the existing Premium upgrade modal instead of the
+  protected Search/Watchlist/Downloads views.
+- Home, Movie Detail, Series Detail, Live TV, global Search, Player sidebar,
+  and direct/stale route states all use the same entitlement gate.
+- Premium modal copy is contextual for Search, Watchlist, and Downloads while
+  reusing the existing plans and Stripe Checkout path.
+- Watchlist data is not deleted when Premium access is lost.
+- Watchlist presentation now uses the requested collection hierarchy, saved
+  counts, responsive segmented filters, centered non-dashed empty state, and
+  the existing media-card system for populated content.
+
+### Validation
+
+- Premium/Watchlist focused tests: **24/24 passed**.
+- Complete active Node suite: **155/155 passed**.
+- Production-scoped ESLint: **PASS**.
+- Production build candidate: **PASS — 2,345 modules**.
+- `git diff --check`: **PASS**.
+- Unsigned macOS arm64 candidate:
+  `/private/tmp/nexora-premium-0.1.11-candidate/`.
+- Candidate package verifier: **PASS** (`forbiddenEntries=0`).
+- Candidate package version: **0.1.11**.
+- Candidate bundle ID: `com.nexora.desktop`.
+- Candidate DMG:
+  `Nexora-0.1.11-mac-arm64.dmg`, `149,529,903` bytes,
+  SHA-256
+  `ba489e799c28ea9f7fba4e4d37429a955eb8a862fb9439227033530bc9801d7c`.
+- Candidate ZIP:
+  `Nexora-0.1.11-mac-arm64.zip`, `149,124,678` bytes,
+  SHA-256
+  `3143214d49d52ba7259e1f5ac7669082eb9757a33ab18dfe7f2b52589749736d`.
+- Candidate package scan: **PASS** for Premium markers and owned-production
+  secret exposure.
+
+### Automatic version/release gate
+
+- Current local version before this candidate: **0.1.10**.
+- Latest valid GitHub release: **v0.1.10**.
+- Next semantic version selected: **0.1.11**.
+- GitHub authentication and repository access: **PASS**.
+- Source sync/publication: **BLOCKED**.
+
+The current GitHub `main` commit (`d687afa`) contains an
+`electron/main.cjs` that imports:
+
+- `electron/libmpv-prototype-manager.cjs`
+- `electron/libmpv-overlay-manager.cjs`
+- `electron/libmpv-overlay-preload.cjs`
+
+Those modules are absent from `HEAD`/GitHub `main` but exist as uncommitted
+experimental worktree files. The worktree also contains additional
+uncommitted libmpv resources, archive scripts, and dormant Angular changes.
+Because the release rules prohibit publishing unexplained/unreviewed
+experimental files or a binary whose source cannot be reproduced from the
+published commit, no commit, tag, or GitHub release was created.
+
+### Remaining release blocker
+
+Before publishing 0.1.11, the source tree must be reconciled so the intended
+production commit reproduces the candidate without force-pushing or including
+unapproved experimental/archive files. No Stripe Live changes, billing
+changes, branding changes, or updater changes were made.
+
 ## Phase 11.9 — Nexora 0.1.10 GitHub Release
 
 **PUBLISHED — RELEASE VERIFIED (2026-08-27).**
@@ -6846,3 +6988,87 @@ on disk only where they were already present and were not deleted or reset.
 
 Stripe remains TEST/Sandbox-only. No Live Stripe object, Live secret, Live
 webhook, or real customer charge was created.
+
+## Post-QA — Offline Download Encryption Hardening
+
+**COMPLETED — SECURITY HARDENING VERIFIED (2026-08-27).**
+
+The Downloads security audit confirmed that the existing implementation already
+used chunked AES-256-GCM for most new files and supported range-based playback,
+but it also found a plaintext fallback when key creation failed, a device-wide
+key stored outside the credential vault, direct local path playback, and
+provider URLs/headers retained in download records.
+
+### Changes
+
+- Added `electron/download-key-store.cjs`, which creates a unique random
+  256-bit key per download and wraps it with the existing safeStorage-backed
+  credential-vault master key.
+- Removed the local plaintext key-file scheme from active download encryption.
+- New downloads fail closed when secure storage is unavailable; no plaintext
+  fallback remains.
+- Completed files use application-owned `content.nexora`, `manifest.nexora`,
+  and `segment-xxxxx.nexora` containers.
+- Provider source URLs and headers required for retry are encrypted in the key
+  store; they are removed from persisted download records and renderer state.
+- Download records are bound to the authenticated Nexora owner ID.
+- The local playback proxy now requires a short-lived opaque grant and rejects
+  direct `/local?path=...` requests.
+- Offline playback remains range-streamed through the Electron proxy; no whole
+  movie/episode plaintext temporary file is created.
+- Startup cleanup removes managed plaintext files and encrypted files whose
+  vault key/owner record cannot be recovered, using the existing purge notice.
+- Startup migration removes the retired device-wide key artifacts
+  (`download-key-local.bin`, `download-key.enc`, and
+  `download-key-scheme.json`) after the managed-download purge. This touches
+  generated legacy key material only; it does not remove catalog, history,
+  settings, credentials, or source records.
+- Download retry, inspect, delete, and playback IPC now operate on opaque
+  download IDs rather than renderer-supplied filesystem paths.
+
+### Focused validation
+
+- Download/security suite: **11/11 passed**.
+- Credential-vault suite: **5/5 passed**.
+- Diagnostic-redaction suite: **6/6 passed**.
+- Production-path ESLint: **PASS**.
+- Production build: **PASS — 2,342 modules**.
+- Complete active Node suite: **143/143 passed** (including the Downloads
+  security tests; loopback tests were run with local test-server permission).
+- Fresh unsigned macOS arm64 QA package:
+  `/private/tmp/nexora-download-security-20260827-final/`.
+- Phase 11 package verifier: **PASS** (`forbiddenEntries=0`).
+- Final QA artifacts:
+  - `Nexora-0.1.10-mac-arm64.dmg` — `149,536,052` bytes —
+    SHA-256 `5a35800da31d5f52995b8eb7a2ab6338d52eaf0224cc0c2d3bc0abf69d239a84`
+  - `Nexora-0.1.10-mac-arm64.zip` — `149,122,045` bytes —
+    SHA-256 `732bbf3223fd4f4e02aee44cd858b18d5d2724813c4fa3055902cc63e5f2d026`
+- Packaged app smoke check: **PASS**; fresh bundle loaded the current packaged
+  renderer from `file://.../app.asar/dist/index.html`.
+- Installed-app check: existing legacy download is reported safely as
+  **Missing file** after insecure media purge; no download file remains in the
+  managed Downloads directory.
+- Packaged `app.asar` scan: **PASS** for owned production code; no embedded
+  Stripe/Supabase secrets, bearer tokens, direct local playback path fallback,
+  or plaintext write fallback. The only legacy marker is the migration's
+  explicit filename list and test-only assertions.
+- `git diff --check`: **PASS**.
+
+### Security boundary
+
+Encrypted offline storage prevents ordinary copying of a downloaded folder from
+producing a playable MP4/MKV/TS file outside Nexora. It does not prevent screen
+recording, memory inspection by a determined local attacker, or capture of
+frames while Nexora is authorized to play. It is not a replacement for
+provider-level DRM such as Widevine or FairPlay.
+
+### Final classification
+
+**DOWNLOAD ENCRYPTION HARDENED — PACKAGED QA VERIFIED; REAL PROVIDER DOWNLOAD
+QA DATA-DEPENDENT.**
+
+The authenticated installed account had no remaining managed download after the
+startup security purge, so a new provider Movie/Series download was not created
+solely for this pass. Real provider download/playback behavior should be
+rechecked when an authorized test download is available. Existing legacy
+plaintext downloads are intentionally not restored.
