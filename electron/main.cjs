@@ -2072,20 +2072,21 @@ function handleNativeAirplayMessage(message, child) {
   if (message.type === 'route') {
     const active = Boolean(message.active);
     airplayStatusSnapshot = {
-      active: true,
+      ...airplayStatusSnapshot,
+      active,
       mode: 'native',
-      state: active ? 'playing' : 'choosing',
-      deviceName: active ? 'AirPlay device' : 'Apple AirPlay picker',
+      state: active ? (airplayStatusSnapshot?.state || 'playing') : 'disconnected',
+      deviceName: active ? (airplayStatusSnapshot?.deviceName || 'AirPlay device') : 'Apple AirPlay picker',
     };
     broadcastAirplayStatus();
     return;
   }
   if (message.type === 'playback' && airplayStatusSnapshot?.mode === 'native') {
+    const state = safeString(message.state, 40) || airplayStatusSnapshot.state;
     airplayStatusSnapshot = {
       ...airplayStatusSnapshot,
-      state: airplayStatusSnapshot.state === 'choosing'
-        ? 'choosing'
-        : safeString(message.state, 40) || airplayStatusSnapshot.state,
+      state,
+      paused: state !== 'playing',
     };
     broadcastAirplayStatus();
     return;
@@ -2104,6 +2105,7 @@ function handleNativeAirplayMessage(message, child) {
       currentTime: airplayTimeOffset + safeNumber(message.currentTime, 0, 0, 24 * 60 * 60),
       duration: safeNumber(message.duration, 0, 0, 24 * 60 * 60),
       paused: Boolean(message.paused),
+      state: message.paused ? 'paused' : 'playing',
       volume: safeNumber(message.volume, 1, 0, 1),
       muted: Boolean(message.muted),
     };

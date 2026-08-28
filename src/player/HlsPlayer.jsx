@@ -48,6 +48,7 @@ import {
   shouldAutoHidePlayerChrome,
 } from './playerChromeModel.js';
 import { createLatestSeekIntent } from './transcodeSeekIntent.js';
+import { beginRemoteSeek, normalizeRemotePlaybackStatus, reconcileRemotePosition } from './airplaySyncModel.js';
 import { getProxyUrl } from '../services/playlistService.js';
 import { checkConnectivityNow, getIsOnline } from '../services/networkStatus.js';
 import { proxifyAssetUrl } from '../services/proxyClient.js';
@@ -859,6 +860,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
   onAirplayCommand = null,
   castActive = false,
   castControlsRef = null,
+  remoteSeekSyncRef = null,
   onCastCommand = null,
   onOpenCast = null,
   hasSubtitleSelection = false,
@@ -1118,6 +1120,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     if (seekTime === null) return;
 
     if (isRemoteCast && typeof sendRemoteCommand === 'function') {
+      if (remoteSeekSyncRef?.current) remoteSeekSyncRef.current = beginRemoteSeek(remoteSeekSyncRef.current, seekTime);
       if (remoteControlsRef?.current) remoteControlsRef.current.currentTime = seekTime;
       void sendRemoteCommand('seek', seekTime);
       committedScrubTimeRef.current = null;
@@ -1251,6 +1254,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
       skipAccumulatorRef.current = 0;
       if (isRemoteCast && typeof sendRemoteCommand === 'function') {
         const optimisticTime = Math.max(0, (remoteControlsRef?.current?.currentTime || 0) + totalDelta);
+        if (remoteSeekSyncRef?.current) remoteSeekSyncRef.current = beginRemoteSeek(remoteSeekSyncRef.current, optimisticTime);
         if (remoteControlsRef?.current) remoteControlsRef.current.currentTime = optimisticTime;
         paintTimeline(optimisticTime);
         void sendRemoteCommand('skip', totalDelta);
@@ -1693,6 +1697,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   const [castError, setCastError] = useState('');
   const castControlsRef = useRef({ currentTime: 0, duration: 0, paused: true, volume: 1, muted: false });
   const castLocalPlaybackRef = useRef(null);
+  const remoteSeekSyncRef = useRef({ seekSequence: 0, pendingSeek: null, currentTime: 0 });
   const [airplayDevices, setAirplayDevices] = useState([]);
   const [airplayScanning, setAirplayScanning] = useState(false);
   const [airplayConnectingId, setAirplayConnectingId] = useState('');
@@ -2095,24 +2100,33 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     if (isMacPlatform || !window.nexora?.onCastStatus) return undefined;
     return window.nexora.onCastStatus((status) => {
       if (status?.active) {
-        const playerState = String(status.playerState || status.state || '').toLowerCase();
+        const normalized = normalizeRemotePlaybackStatus({
+          ...status,
+          state: String(status.playerState || status.state || '').toLowerCase(),
+          volume: status.volume?.level ?? status.volume,
+          muted: status.volume?.muted ?? status.muted,
+        }, castControlsRef.current);
+        const reconciled = reconcileRemotePosition(remoteSeekSyncRef.current, normalized.currentTime);
+        remoteSeekSyncRef.current = { ...reconciled, currentTime: reconciled.accepted ? reconciled.currentTime : remoteSeekSyncRef.current.currentTime };
         castControlsRef.current = {
-          currentTime: Number(status.currentTime ?? castControlsRef.current.currentTime) || 0,
-          duration: Number(status.duration ?? status.media?.duration ?? castControlsRef.current.duration) || 0,
-          paused: playerState === 'paused' || playerState === 'buffering',
-          volume: Number(status.volume?.level ?? status.volume ?? castControlsRef.current.volume),
-          muted: status.volume?.muted ?? status.muted ?? castControlsRef.current.muted,
+          currentTime: remoteSeekSyncRef.current.currentTime,
+          duration: normalized.duration,
+          paused: normalized.paused,
+          volume: normalized.volume,
+          muted: normalized.muted,
         };
       }
       setCastStatus(status?.active ? status : null);
       const video = videoRef.current;
       if (status?.active && video) {
         if (!castLocalPlaybackRef.current) {
-          castLocalPlaybackRef.current = { muted: video.muted, volume: video.volume, paused: video.paused };
+          castLocalPlaybackRef.current = { muted: video.muted, volume: video.volume, paused: video.paused, currentTime: video.currentTime };
         }
         video.pause();
         video.muted = true;
       } else if (video && castLocalPlaybackRef.current) {
+        const handoff = castControlsRef.current;
+        if (Number.isFinite(handoff.currentTime) && media.type !== 'live') video.currentTime = Math.max(0, handoff.currentTime);
         video.muted = castLocalPlaybackRef.current.muted;
         video.volume = castLocalPlaybackRef.current.volume;
         if (!castLocalPlaybackRef.current.paused) void video.play().catch(() => {});
@@ -2335,13 +2349,10 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     if (!isMacPlatform || !window.nexora?.onAirplayStatus) return undefined;
     return window.nexora.onAirplayStatus((status) => {
       if (status?.mode === 'native') {
-        airplayControlsRef.current = {
-          currentTime: Number(status.currentTime ?? airplayControlsRef.current.currentTime) || 0,
-          duration: Number(status.duration ?? airplayControlsRef.current.duration) || 0,
-          paused: status.paused ?? status.state !== 'playing',
-          volume: Number(status.volume ?? airplayControlsRef.current.volume),
-          muted: status.muted ?? airplayControlsRef.current.muted,
-        };
+        const normalized = normalizeRemotePlaybackStatus(status, airplayControlsRef.current);
+        const reconciled = reconcileRemotePosition(remoteSeekSyncRef.current, normalized.currentTime);
+        remoteSeekSyncRef.current = { ...reconciled, currentTime: reconciled.accepted ? reconciled.currentTime : remoteSeekSyncRef.current.currentTime };
+        airplayControlsRef.current = { ...normalized, currentTime: remoteSeekSyncRef.current.currentTime };
       }
       setAirplayStatus(status?.active ? status : null);
       if (status?.error) setAirplayError(status.error);
@@ -2352,35 +2363,20 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
             muted: video.muted,
             volume: video.volume,
             paused: video.paused,
+            currentTime: video.currentTime,
           };
         }
+        // The receiver is authoritative. Pause the local element once so two
+        // independent playback sessions cannot drift while AirPlay is active.
+        video.pause();
         video.muted = true;
-        const remoteTime = Number(status.currentTime);
-        if (Number.isFinite(remoteTime) && Math.abs((video.currentTime || 0) - remoteTime) > 1.25) {
-          video.currentTime = remoteTime;
-        }
-        if (status.paused || status.state === 'paused') {
-          video.pause();
-        } else if (status.state === 'playing') {
-          void video.play().catch(() => {});
-        }
-        if (mpvActiveRef.current) {
-          const remotePaused = Boolean(status.paused || status.state === 'paused');
-          if (mpvControlsRef.current.paused !== remotePaused) {
-            mpvControlsRef.current.paused = remotePaused;
-            void window.nexora?.mpvCommand?.(['set', 'pause', remotePaused ? 'yes' : 'no']);
-          }
-          if (
-            Number.isFinite(remoteTime)
-            && Math.abs((mpvControlsRef.current.currentTime || 0) - remoteTime) > 1.25
-          ) {
-            void window.nexora?.mpvCommand?.(['seek', remoteTime, 'absolute+keyframes']);
-          }
-        }
       } else if (!status?.active && video && airplayLocalPlaybackRef.current) {
+        const handoff = airplayControlsRef.current;
+        if (media.type !== 'live' && Number.isFinite(handoff.currentTime)) video.currentTime = Math.max(0, handoff.currentTime);
         video.muted = airplayLocalPlaybackRef.current.muted;
         video.volume = airplayLocalPlaybackRef.current.volume;
-        if (airplayLocalPlaybackRef.current.paused) video.pause();
+        if (handoff.paused || airplayLocalPlaybackRef.current.paused) video.pause();
+        else void video.play().catch(() => {});
         airplayLocalPlaybackRef.current = null;
       }
     });
@@ -5769,7 +5765,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
                       <h2>
                         {airplayStatus?.mode === 'native' && ['launching', 'choosing'].includes(airplayStatus?.state)
                           ? 'Choose your TV in the Apple picker'
-                          : `AirPlaying to ${airplayStatus?.deviceName || 'your TV'}`}
+                          : (airplayStatus?.deviceName && airplayStatus.deviceName !== 'Apple AirPlay picker'
+                            ? `Playing on ${airplayStatus.deviceName}`
+                            : 'Playing via AirPlay')}
                       </h2>
                       <p>
                         {airplayStatus?.mode === 'native' && ['launching', 'choosing'].includes(airplayStatus?.state)
@@ -6058,6 +6056,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
             onAirplayCommand={sendAirplayCommand}
             castActive={Boolean(castStatus?.active)}
             castControlsRef={castControlsRef}
+            remoteSeekSyncRef={remoteSeekSyncRef}
             onCastCommand={sendCastCommand}
             onOpenCast={openCastOrAirplay}
             hasSubtitleSelection={(mpvActive ? mpvSubtitleTracks.length : subtitleTracks.length) > 0}
@@ -6191,6 +6190,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
             onAirplayCommand={sendAirplayCommand}
             castActive={Boolean(castStatus?.active)}
             castControlsRef={castControlsRef}
+            remoteSeekSyncRef={remoteSeekSyncRef}
             onCastCommand={sendCastCommand}
             onOpenCast={openCastOrAirplay}
             hasSubtitleSelection={(mpvActive ? mpvSubtitleTracks.length : subtitleTracks.length) > 0}

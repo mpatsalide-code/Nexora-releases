@@ -20,6 +20,7 @@ private final class AirPlayAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     private var progressTimer: Timer?
     private var externalPlaybackObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
+    private var itemEndObserver: NSObjectProtocol?
     private var appliedInitialPosition = false
 
     init(mediaURL: URL, mediaTitle: String, initialPosition: Double, hostCenter: NSPoint?) {
@@ -35,6 +36,13 @@ private final class AirPlayAppDelegate: NSObject, NSApplicationDelegate, NSWindo
         let player = AVPlayer(url: mediaURL)
         player.allowsExternalPlayback = true
         self.player = player
+        itemEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: player.currentItem,
+            queue: .main
+        ) { _ in
+            emit(["type": "playback", "state": "ended"])
+        }
 
         let contentView = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: 280))
         contentView.wantsLayer = true
@@ -213,6 +221,10 @@ private final class AirPlayAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     func applicationWillTerminate(_ notification: Notification) {
         progressTimer?.invalidate()
         progressTimer = nil
+        if let itemEndObserver {
+            NotificationCenter.default.removeObserver(itemEndObserver)
+            self.itemEndObserver = nil
+        }
     }
 
     @objc private func cancelAirPlay() {
