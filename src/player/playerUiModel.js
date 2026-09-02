@@ -56,8 +56,14 @@ export function getPlayerSeasonNumbers(episodes = []) {
   )).sort((left, right) => left - right);
 }
 
-export function shouldShowTerminalPlaybackError({ error = '', recoveryInFlight = false } = {}) {
-  return Boolean(error && !recoveryInFlight);
+export function shouldShowTerminalPlaybackError({
+  error = '',
+  recoveryInFlight = false,
+  seekRecoveryActive = false,
+  startupRecoveryActive = false,
+  fallbackInProgress = false,
+} = {}) {
+  return Boolean(error && !recoveryInFlight && !seekRecoveryActive && !startupRecoveryActive && !fallbackInProgress);
 }
 
 // TV mode is deliberately unavailable for this release. The previous UI

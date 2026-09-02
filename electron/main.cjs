@@ -947,7 +947,8 @@ async function createWindow() {
   showMainWindow();
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    const safeUrl = safeHttpUrl(url);
+    if (safeUrl) shell.openExternal(safeUrl).catch(() => {});
     return { action: 'deny' };
   });
 
@@ -960,8 +961,9 @@ async function createWindow() {
     const appOrigin = isDev ? DEV_SERVER_URL : 'file://';
     if (url.startsWith(appOrigin)) return;
     event.preventDefault();
+    const safeUrl = safeHttpUrl(url);
     console.warn(`Nexora blocked an in-app navigation to ${redactText(url)}`);
-    shell.openExternal(url).catch(() => {});
+    if (safeUrl) shell.openExternal(safeUrl).catch(() => {});
   });
 }
 
@@ -1240,8 +1242,10 @@ const localPlaybackGrants = new Map();
 const LOCAL_PLAYBACK_GRANT_TTL_MS = 2 * 60 * 60 * 1000;
 
 function isDownloadCancelled(mediaId) {
-  return Boolean(activeDownloads.get(mediaId)?.cancelled);
+  const entry = activeDownloads.get(mediaId) || [...activeDownloads.values()].find((item) => item.mediaId === mediaId);
+  return Boolean(entry?.cancelled);
 }
+function isDownloadPaused(mediaId) { const entry = activeDownloads.get(mediaId) || [...activeDownloads.values()].find((item) => item.mediaId === mediaId); return Boolean(entry?.paused); }
 
 function makeDownloadCancelledError() {
   const error = new Error('Download cancelled.');
@@ -1379,6 +1383,27 @@ async function purgeInsecureDownloads() {
     pendingDownloadPurgeNotice = { purgedCount };
     console.warn(`Nexora: removed ${purgedCount} insecure or unrecoverable download item(s). User will be prompted to re-download.`);
   }
+}
+
+async function reconcileDownloadStates() {
+  const cache = await readCache();
+  let changed = false;
+  const downloads = (cache.downloads || []).map((record) => {
+    const status = String(record.status || '').toLowerCase();
+    if (['downloading', 'resuming', 'pausing'].includes(status)) {
+      const filePath = resolveStoredDownloadPath(record);
+      const resumable = Boolean(filePath && existsSync(filePath) && getPartialDownloadSize(filePath) > 0);
+      changed = true;
+      return { ...record, status: resumable ? 'paused' : 'failed', executionGeneration: 0 };
+    }
+    if (status === 'completed') {
+      const filePath = resolveStoredDownloadPath(record);
+      if (!filePath || !existsSync(filePath)) { changed = true; return { ...record, status: 'missing' }; }
+    }
+    return record;
+  });
+  if (changed) await writeCache({ ...cache, downloads });
+  return downloads;
 }
 
 function sendDownloadProgress(sender, payload) {
@@ -1811,6 +1836,8 @@ async function downloadMedia(event, payload = {}) {
     ...payload,
     downloadId: payload.downloadId || `download-${payload.mediaId || Date.now()}-${Date.now()}`,
   };
+  const jobId = String(downloadPayload.jobId || downloadPayload.downloadId || downloadPayload.mediaId || '');
+  const generation = Number.isFinite(Number(downloadPayload.generation)) ? Number(downloadPayload.generation) : 0;
   if (!downloadPayload.ownerId) {
     return { ok: false, error: 'A signed-in Nexora account is required for offline downloads.' };
   }
@@ -1827,8 +1854,18 @@ async function downloadMedia(event, payload = {}) {
   }
 
   const filePath = getManagedDownloadPath(downloadPayload, downloadUrl);
+  const storage = await getStorageInfo();
+  const expectedBytes = Number(downloadPayload.totalBytes || downloadPayload.fileSize || downloadPayload.expectedBytes || 0);
+  const safetyMargin = 256 * 1024 * 1024;
+  if (storage.freeBytes != null && expectedBytes > 0 && storage.freeBytes < expectedBytes + safetyMargin) {
+    return { ok: false, error: 'Not enough storage available for this download.', code: 'INSUFFICIENT_STORAGE' };
+  }
   const mediaId = downloadPayload.mediaId;
-  activeDownloads.set(mediaId, { cancelled: false });
+  const existing = activeDownloads.get(jobId);
+  if (existing && existing.generation === generation) return { ok: false, duplicate: true };
+  if (existing) existing.cancelled = true;
+  activeDownloads.set(jobId, { jobId, generation, mediaId, cancelled: false, paused: false });
+  const progressSender = (sender, update) => sendDownloadProgress(sender, { ...update, jobId, generation });
 
   try {
     const encryptionKey = await downloadKeyStore.getOrCreate(
@@ -1848,7 +1885,7 @@ async function downloadMedia(event, payload = {}) {
       percent: 0,
     });
     await persistDownloadRecord(pendingRecord);
-    sendDownloadProgress(event.sender, {
+    progressSender(event.sender, {
       mediaId: downloadPayload.mediaId,
       status: 'downloading',
       bytesDownloaded: pendingRecord.fileSize || 0,
@@ -1863,7 +1900,7 @@ async function downloadMedia(event, payload = {}) {
         filePath,
         headers: downloadPayload.headers || {},
         mediaId: downloadPayload.mediaId,
-        sender: event.sender,
+        sender: (sender, update) => progressSender(sender, update),
         downloadRecord: pendingRecord,
         encryptionKey,
       })
@@ -1872,7 +1909,7 @@ async function downloadMedia(event, payload = {}) {
         filePath,
         headers: downloadPayload.headers || {},
         mediaId: downloadPayload.mediaId,
-        sender: event.sender,
+        sender: (sender, update) => progressSender(sender, update),
         downloadRecord: pendingRecord,
         encryptionKey,
       });
@@ -1881,6 +1918,12 @@ async function downloadMedia(event, payload = {}) {
 
     return { ok: true, downloadRecord, ...result };
   } catch (error) {
+    if (isDownloadPaused(mediaId)) {
+      const pausedRecord = normalizeDownloadRecord(downloadPayload, filePath, { status: 'paused', bytesDownloaded: getPartialDownloadSize(filePath), totalBytes: 0, percent: 0 });
+      await persistDownloadRecord(pausedRecord);
+      progressSender(event.sender, { mediaId, status: 'paused', downloadRecord: pausedRecord });
+      return { ok: false, paused: true, downloadRecord: pausedRecord };
+    }
     if (error.cancelled) {
       await unpersistDownloadRecord(downloadPayload.downloadId);
       try {
@@ -1890,7 +1933,7 @@ async function downloadMedia(event, payload = {}) {
         }
       } catch { /* best-effort cleanup */ }
       await downloadKeyStore.remove(downloadPayload.downloadId).catch(() => {});
-      sendDownloadProgress(event.sender, {
+      progressSender(event.sender, {
         mediaId: downloadPayload.mediaId,
         status: 'cancelled',
       });
@@ -1908,7 +1951,7 @@ async function downloadMedia(event, payload = {}) {
       percent: 0,
     });
     await persistDownloadRecord(failedRecord);
-    sendDownloadProgress(event.sender, {
+    progressSender(event.sender, {
       mediaId: downloadPayload.mediaId,
       status: 'failed',
       error: error.message,
@@ -1916,11 +1959,11 @@ async function downloadMedia(event, payload = {}) {
     });
     return { ok: false, error: error.message };
   } finally {
-    activeDownloads.delete(mediaId);
+    if (activeDownloads.get(jobId)?.generation === generation) activeDownloads.delete(jobId);
   }
 }
 
-async function retryDownload(event, downloadId, ownerId) {
+async function retryDownload(event, downloadId, ownerId, generation = 0) {
   const safeDownloadId = safeString(downloadId, 240);
   const safeOwnerId = safeString(ownerId, 240);
   if (!safeDownloadId || !safeOwnerId) {
@@ -1948,6 +1991,8 @@ async function retryDownload(event, downloadId, ownerId) {
     url: metadata.sourceUrl,
     headers: metadata.headers || {},
     contentType: metadata.contentType || '',
+    jobId: safeDownloadId,
+    generation: Number(generation) || 0,
   });
 }
 
@@ -2578,6 +2623,7 @@ app.whenReady().then(async () => {
   } catch (error) {
     console.error('Nexora: insecure-download purge failed:', error.message);
   }
+  try { await reconcileDownloadStates(); } catch (error) { console.error('Nexora: download reconciliation failed:', error.message); }
   try {
     const removedLegacyDownloadKeyArtifacts = await downloadKeyStore.removeLegacyArtifacts();
     if (removedLegacyDownloadKeyArtifacts > 0) {
@@ -2775,13 +2821,22 @@ ipcMain.handle('nexora:dev-premium-bypass:set', async (_event, enabled) => {
 ipcMain.handle('nexora:fetch-url', async (_event, url, options = {}) => fetchProviderUrl(safeHttpUrl(url), sanitizeFetchOptions(options)));
 
 ipcMain.handle('nexora:download-media', async (event, payload) => downloadMedia(event, sanitizeDownloadPayload(payload)));
-ipcMain.handle('nexora:download-retry', async (event, downloadId, ownerId) => (
-  retryDownload(event, downloadId, ownerId)
+ipcMain.handle('nexora:download-retry', async (event, downloadId, ownerId, generation = 0) => (
+  retryDownload(event, downloadId, ownerId, generation)
 ));
 
-ipcMain.handle('nexora:download-cancel', async (_event, mediaId) => {
-  const entry = activeDownloads.get(mediaId);
+ipcMain.handle('nexora:download-cancel', async (_event, mediaId, generation) => {
+  const entry = activeDownloads.get(mediaId) || [...activeDownloads.values()].find((item) => item.mediaId === mediaId);
+  if (generation != null && entry && Number(entry.generation) !== Number(generation)) return false;
   if (!entry) return false;
+  entry.cancelled = true;
+  return true;
+});
+ipcMain.handle('nexora:download-pause', async (_event, mediaId, generation) => {
+  const entry = activeDownloads.get(mediaId) || [...activeDownloads.values()].find((item) => item.mediaId === mediaId);
+  if (generation != null && entry && Number(entry.generation) !== Number(generation)) return false;
+  if (!entry) return false;
+  entry.paused = true;
   entry.cancelled = true;
   return true;
 });
@@ -3177,6 +3232,24 @@ ipcMain.handle('nexora:delete-download-file', async (_event, downloadId) => {
   } catch (error) {
     return { ok: false, error: error.message };
   }
+});
+
+ipcMain.handle('nexora:delete-all-downloads', async () => {
+  for (const entry of activeDownloads.values()) entry.cancelled = true;
+  const cache = await readCache();
+  const downloads = Array.isArray(cache.downloads) ? cache.downloads : [];
+  for (const record of downloads) {
+    const resolvedPath = resolveStoredDownloadPath(record);
+    if (resolvedPath) {
+      const targetPath = existsSync(resolvedPath) && statSync(resolvedPath).isDirectory() ? resolvedPath : path.dirname(resolvedPath);
+      const root = path.resolve(getDownloadsRoot());
+      if (targetPath !== root && path.dirname(targetPath) === root) await fs.rm(targetPath, { recursive: true, force: true }).catch(() => {});
+    }
+    await downloadKeyStore?.remove(record.id).catch(() => {});
+  }
+  await writeCache({ ...cache, downloads: [] });
+  activeDownloads.clear();
+  return { ok: true };
 });
 
 ipcMain.handle('nexora:updates:state', async () => updateState);

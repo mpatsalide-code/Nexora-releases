@@ -8,6 +8,7 @@ import { PlayerShellState } from './player/PlayerShellState.jsx';
 import { createPlayerExitRequest } from './player/playerShellModel.js';
 import LoginPage from './pages/LoginPage.jsx';
 import HomeDashboard from './pages/HomeDashboard.jsx';
+import ProfileSelector from './components/ProfileSelector.jsx';
 
 // The player pulls in hls.js, dashjs, and mpegts.js (over 1MB combined), so it
 // is loaded lazily and only paid for once playback actually starts.
@@ -18,6 +19,7 @@ import { applyNexoraTheme, getStoredNexoraTheme, normalizeNexoraTheme, saveStore
 import { getFavoriteKey, getHistoryKey, isParentalRestrictedContent, verifyParentalPin } from './services/userDataService.js';
 import { isDevPremiumBypassEnabled, syncDevPremiumBypassToMain } from './services/isDevPremiumBypass.js';
 import { isPremiumFeatureEnabled } from './services/premiumFeatureGate.js';
+import { trackAnalytics } from './services/analyticsService.js';
 
 const DEV_PREMIUM_STORAGE_KEY = 'nexora:dev-premium-bypass';
 
@@ -48,6 +50,7 @@ export default function App() {
   const [parentalPrompt, setParentalPrompt] = useState(null);
   const [parentalPin, setParentalPin] = useState('');
   const [parentalError, setParentalError] = useState('');
+  const [profileSelected, setProfileSelected] = useState(false);
 
   const [contentReady, setContentReady] = useState(false);
   const appReady = !authLoading && !userData.loading;
@@ -55,6 +58,7 @@ export default function App() {
     userData.settings || {},
     isDevPremiumBypassEnabled(),
   );
+  const liveChannels = (userData.playlists || []).flatMap((playlist) => (playlist.items || []).filter((item) => item?.type === 'live'));
   // A genuinely empty catalog (e.g. brand-new user, no playlists imported) has
   // no rows to render, so it must not wait for a content-ready signal that will
   // never come.
@@ -66,6 +70,26 @@ export default function App() {
   // with content, wait for the content-ready signal (fired only once real rows
   // have painted) so we never reveal a skeleton/still-loading dashboard.
   const loadingScreenReady = appReady && (!user || !catalogHasItems || contentReady);
+  const profiles = Array.isArray(userData.settings?.profiles) ? userData.settings.profiles : [];
+  const profileGate = Boolean(user && appReady && profiles.length > 1 && !profileSelected);
+  const activateProfile = useCallback((profileId) => {
+    if (!profileId || profileSelected) return;
+    userData.updateSettings({ activeProfileId: profileId });
+    setActiveMedia(null);
+    setActiveView('home');
+    setPlayerExitRequest(null);
+    setProfileSelected(true);
+  }, [profileSelected, userData.updateSettings]);
+  useEffect(() => { if (!user) setProfileSelected(false); else if (profiles.length <= 1) setProfileSelected(true); }, [user, profiles.length]);
+  useEffect(() => {
+    const stopForProfile = () => { setActiveMedia(null); setActiveView('home'); setPlayerExitRequest(null); };
+    window.addEventListener('nexora-profile-switch', stopForProfile);
+    return () => window.removeEventListener('nexora-profile-switch', stopForProfile);
+  }, []);
+  useEffect(() => {
+    if (!user?.id) return;
+    void trackAnalytics('app_launch', {}, { userId: user.id, appVersion: import.meta.env.VITE_APP_VERSION || '0.1.19' });
+  }, [user?.id]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -157,7 +181,8 @@ export default function App() {
     }
     setActiveMedia(preparePlayableMedia(item));
     setActiveView('player');
-  }, [preparePlayableMedia]);
+    void trackAnalytics('playback_started', { content_type: item?.type === 'live' ? 'live' : item?.type === 'series' ? 'series' : 'movie' }, { userId: user?.id, appVersion: import.meta.env.VITE_APP_VERSION || '0.1.19' });
+  }, [preparePlayableMedia, user?.id]);
 
   const openPlayer = useCallback((item) => {
     if (isParentalRestrictedContent(item, userData.settings)) {
@@ -195,6 +220,17 @@ export default function App() {
   }, []);
 
   const requestPlayerExit = useCallback((destination) => {
+    // Route ownership is independent from playback lifetime. Reveal the
+    // requested dashboard section immediately so PiP navigation never leaves
+    // the Player page painted underneath the selected route.
+    if (destination) {
+      setDashboardSection(destination);
+      setActiveView('home');
+    }
+    if (typeof document !== 'undefined' && document.pictureInPictureElement) {
+      setPlayerExitRequest(null);
+      return;
+    }
     playerExitSequenceRef.current += 1;
     const request = createPlayerExitRequest(playerExitSequenceRef.current, destination);
     if (request) setPlayerExitRequest(request);
@@ -235,7 +271,8 @@ export default function App() {
         </div>
       ) : null}
 
-      {appReady && user ? (
+      {appReady && user && profileGate ? <ProfileSelector profiles={profiles} onSelect={activateProfile} onManage={() => setProfileSelected(true)} /> : null}
+      {appReady && user && !profileGate ? (
         <div className="app-ready-shell">
           <div
             className={`dashboard-route-layer${activeView === 'player' ? ' is-player-cache' : ''}`}
@@ -251,12 +288,21 @@ export default function App() {
               onThemeChange={changeNexoraTheme}
               onSectionChange={changeDashboardSection}
               onPlay={openPlayer}
+              nowPlaying={activeMedia && activeView !== 'player' ? { title: activeMedia.seriesTitle || activeMedia.title || 'Now playing', presentation: document.pictureInPictureElement ? 'Picture-in-Picture' : 'Playing' } : null}
+              onResumePlayer={() => setActiveView('player')}
               onCatalogGenerationReady={handleCatalogGenerationReady}
             />
           </div>
           <AnimatePresence>
-            {activeView === 'player' && activeMedia ? (
-              <motion.div key="player" className="player-route-layer" {...PLAYER_OVERLAY_TRANSITION}>
+            {activeMedia ? (
+              <motion.div
+                key="player"
+                className={`player-route-layer${activeView === 'player' ? '' : ' is-pip-background'}`}
+                aria-hidden={activeView === 'player' ? undefined : true}
+                inert={activeView === 'player' ? undefined : true}
+                style={activeView === 'player' ? undefined : { visibility: 'hidden', pointerEvents: 'none' }}
+                {...PLAYER_OVERLAY_TRANSITION}
+              >
                 <DashboardSidebar
                   className="player-windowed-sidebar"
                   activeSection={playerExitRequest?.destination || dashboardSection}
@@ -280,6 +326,7 @@ export default function App() {
                       onUpdateSettings={userData.updateSettings}
                       onDownloadComplete={userData.addDownloadRecord}
                       onToggleFavorite={userData.toggleFavoriteItem}
+                      liveChannels={liveChannels}
                     />
                   </Suspense>
                 </section>

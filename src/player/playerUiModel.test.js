@@ -29,6 +29,9 @@ test('Series Player season numbers are unique and ordered', () => {
 
 test('Playback recovery suppresses terminal error UI until fallback paths finish', () => {
   assert.equal(shouldShowTerminalPlaybackError({ error: 'codec', recoveryInFlight: true }), false);
+  assert.equal(shouldShowTerminalPlaybackError({ error: 'codec', seekRecoveryActive: true }), false);
+  assert.equal(shouldShowTerminalPlaybackError({ error: 'codec', fallbackInProgress: true }), false);
+  assert.equal(shouldShowTerminalPlaybackError({ error: 'codec', startupRecoveryActive: true }), false);
   assert.equal(shouldShowTerminalPlaybackError({ error: 'codec', recoveryInFlight: false }), true);
   assert.equal(shouldShowTerminalPlaybackError({ error: '', recoveryInFlight: false }), false);
 });

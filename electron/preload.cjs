@@ -161,8 +161,16 @@ const nexoraApi = Object.freeze({
     'nexora:download-retry',
     safeString(downloadId, 240),
     safeString(ownerId, 240),
+    0,
   ),
-  cancelDownload: (mediaId) => ipcRenderer.invoke('nexora:download-cancel', safeString(mediaId, 256)),
+  retryDownloadWithGeneration: (downloadId, ownerId, generation = 0) => ipcRenderer.invoke(
+    'nexora:download-retry',
+    safeString(downloadId, 240),
+    safeString(ownerId, 240),
+    safeNumber(generation, 0, 0, Number.MAX_SAFE_INTEGER),
+  ),
+  cancelDownload: (mediaId, generation = 0) => ipcRenderer.invoke('nexora:download-cancel', safeString(mediaId, 256), safeNumber(generation, 0, 0, Number.MAX_SAFE_INTEGER)),
+  pauseDownload: (mediaId, generation = 0) => ipcRenderer.invoke('nexora:download-pause', safeString(mediaId, 256), safeNumber(generation, 0, 0, Number.MAX_SAFE_INTEGER)),
   getDownloadStorageInfo: () => ipcRenderer.invoke('nexora:downloads:storage'),
   inspectDownloadFiles: (downloadIds = []) => ipcRenderer.invoke(
     'nexora:downloads:inspect',
@@ -174,6 +182,7 @@ const nexoraApi = Object.freeze({
   confirmDialog: (payload) => ipcRenderer.invoke('nexora:dialog:confirm', sanitizePayload(payload)),
   revealPath: (filePath) => ipcRenderer.invoke('nexora:reveal-path', safeString(filePath, 4096)),
   deleteDownloadFile: (downloadId) => ipcRenderer.invoke('nexora:delete-download-file', safeString(downloadId, 240)),
+  deleteAllDownloads: () => ipcRenderer.invoke('nexora:delete-all-downloads'),
   fetchUrl: (url, options) => ipcRenderer.invoke('nexora:fetch-url', safeHttpUrl(url), sanitizeFetchOptions(options)),
   proxyUrl: (url, options) => ipcRenderer.invoke('nexora:proxy-url', safeHttpUrl(url), sanitizeProxyOptions(options)),
   getLocalPlaybackUrl: (downloadId, ownerId) => ipcRenderer.invoke(

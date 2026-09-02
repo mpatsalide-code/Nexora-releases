@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
+import { motion } from 'framer-motion';
 
 // Stable reference for the "no recent items" case below. A fresh `[]`
 // literal on every render breaks LibrarySection's categoryGroups memo (which
@@ -50,6 +51,7 @@ import DownloadsSection from '../components/DownloadsSection.jsx';
 import FavoritesSection from '../components/FavoritesSection.jsx';
 import SettingsSection, { clearTransientSettingsNavigationState } from '../components/SettingsSection.jsx';
 import LibrarySection from '../components/LibrarySection.jsx';
+import WhatsNewSection from '../components/WhatsNewSection.jsx';
 
 // These are only shown after a user action (opening Premium/support or
 // selecting a movie/series), so they are split out of the main dashboard chunk
@@ -79,6 +81,8 @@ import {
 } from '../services/seriesService.js';
 import { describeXtreamImportWarning, extractXtreamCredentialsFromUrl, fetchXtreamPlaylist } from '../services/xtreamService.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
+import { scheduleDownload } from '../services/downloadManager.js';
+import { observeProviderOperation, recordCatalogCategory, recordSharedCatalogFailure } from '../services/providerHealth.js';
 import { invalidateCatalogSearchIndex } from '../hooks/useCatalogSearch.js';
 import { clearCatalogSearchTextCache } from '../services/catalogSearchTextCache.js';
 import { createWatchlistResolverMaps } from '../services/watchlistService.js';
@@ -200,6 +204,8 @@ function HomeDashboard({
   onThemeChange,
   onSectionChange,
   onPlay,
+  nowPlaying = null,
+  onResumePlayer,
   onCatalogGenerationReady,
 }) {
   const [selectedMovie, setSelectedMovie] = useState(null);
@@ -209,7 +215,7 @@ function HomeDashboard({
   const [settingsResetToken, setSettingsResetToken] = useState(0);
   const [settingsInitialTab, setSettingsInitialTab] = useState('general');
   const premiumOriginSectionRef = useRef('home');
-  const currentSection = ['home', 'movie', 'series', 'live', 'favorites', 'downloads', 'search', 'settings'].includes(activeSection) ? activeSection : 'home';
+  const currentSection = ['home', 'movie', 'series', 'live', 'favorites', 'downloads', 'search', 'settings', 'whats_new'].includes(activeSection) ? activeSection : 'home';
   const premiumEnabled = isPremiumFeatureEnabled(
     userData?.settings || {},
     isDevPremiumBypassEnabled(),
@@ -349,11 +355,13 @@ function HomeDashboard({
         movieItems: nextMovies,
         seriesShows: nextSeries,
         categoryGroups: nextCategoryGroups,
+        evidence,
         error,
       } = event.data || {};
       if (requestId !== groupingRequestIdRef.current) return;
       if (error) {
         console.error('Nexora catalog grouping failed.', error);
+        recordSharedCatalogFailure(['live', 'movies', 'series'], error);
         setCatalogError(error);
         setIsCatalogLoading(false);
         return;
@@ -364,6 +372,9 @@ function HomeDashboard({
         seriesShows: nextSeries || [],
         categoryGroups: nextCategoryGroups || EMPTY_CATEGORY_GROUPS,
       };
+      for (const category of ['live', 'movies', 'series']) {
+        if (evidence?.[category]) recordCatalogCategory(category, evidence[category]);
+      }
       catalogGroupingCache = { key: groupingCacheKeyRef.current, value: result };
       // A combined array from the previous generation can otherwise remain
       // strongly owned even after the grouped catalog is replaced.
@@ -383,6 +394,7 @@ function HomeDashboard({
     };
     worker.onerror = (event) => {
       console.error('Nexora catalog grouping worker failed to run.', event.message || event);
+      recordSharedCatalogFailure(['live', 'movies', 'series'], event.message || 'Catalog worker unavailable.');
       setCatalogError(event.message || 'The catalog worker stopped unexpectedly.');
       setIsCatalogLoading(false);
     };
@@ -826,7 +838,7 @@ function HomeDashboard({
     }
 
     try {
-      const result = await window.nexora.downloadMedia({
+      const result = await scheduleDownload({
         mediaId: media.id,
         ownerId: user?.id || '',
         url: downloadUrl,
@@ -978,7 +990,7 @@ function HomeDashboard({
     invalidateCatalogSearchIndex();
 
     if (playlist.sourceType === 'xtream') {
-      const items = await fetchXtreamPlaylist(playlist.xtream || { serverUrl: playlist.sourceUrl }, playlist.name);
+      const items = await observeProviderOperation('catalogLive', () => fetchXtreamPlaylist(playlist.xtream || { serverUrl: playlist.sourceUrl }, playlist.name));
       await updatePlaylist({
         ...playlist,
         items,
@@ -1001,7 +1013,7 @@ function HomeDashboard({
         ...xtreamCredentials,
         streamFormat: playlist.xtream?.streamFormat || getStreamFormatFromUrl(playlist.sourceUrl),
       };
-      const items = await fetchXtreamPlaylist(xtreamImport, playlist.name);
+      const items = await observeProviderOperation('catalog', () => fetchXtreamPlaylist(xtreamImport, playlist.name));
       await updatePlaylist({
         ...playlist,
         sourceType: 'xtream',
@@ -1017,7 +1029,7 @@ function HomeDashboard({
       return items.length;
     }
 
-    const items = await fetchM3uPlaylist(playlist.sourceUrl, playlist.name);
+    const items = await observeProviderOperation('catalog', () => fetchM3uPlaylist(playlist.sourceUrl, playlist.name));
     await updatePlaylist({
       ...playlist,
       items,
@@ -1079,12 +1091,21 @@ function HomeDashboard({
       onPremiumFeature={(feature) => openPremiumUpgrade(feature === 'favorites' ? 'watchlist' : feature)}
       onOpenBugReport={() => setActiveModal('bug-report')}
       onSelectSection={handleSelectSection}
+      nowPlaying={nowPlaying}
+      onResumePlayer={onResumePlayer}
     />
   );
 
   return (
     <>
       <AppShell sidebar={sidebar} toast={toastElement}>
+        <motion.div
+          key={currentSection}
+          className="dashboard-section-transition"
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.16, ease: 'easeOut' }}
+        >
         {currentSection === 'home' ? (
             <ReferenceHomeSection
               user={user}
@@ -1171,6 +1192,8 @@ function HomeDashboard({
               onDeleteDownload={removeDownloadRecord}
               onRequestUpgrade={() => openPremiumUpgrade('downloads')}
             />
+          ) : currentSection === 'whats_new' ? (
+            <WhatsNewSection />
           ) : currentSection === 'settings' ? (
             <SettingsSection
               user={user}
@@ -1203,6 +1226,7 @@ function HomeDashboard({
               isCatalogLoading={isCatalogLoading}
             />
         )}
+        </motion.div>
       </AppShell>
 
       <Suspense fallback={null}>

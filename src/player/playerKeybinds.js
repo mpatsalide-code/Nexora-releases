@@ -11,6 +11,10 @@ export const PLAYER_KEYBIND_ACTIONS = Object.freeze([
   { id: 'volumeDown', command: 'volumeDown', group: 'Audio', label: 'Volume Down', defaultKey: 'ArrowDown' },
   { id: 'toggleMute', command: 'toggleMute', group: 'Audio', label: 'Mute / Unmute', defaultKey: 'KeyM' },
   { id: 'toggleFullscreen', command: 'toggleFullscreen', group: 'Display', label: 'Toggle Fullscreen', defaultKey: 'KeyF' },
+  { id: 'togglePip', command: 'togglePip', group: 'Display', label: 'Picture in Picture', defaultKey: 'KeyP' },
+  { id: 'nextChannel', command: 'nextChannel', group: 'Live TV', label: 'Next Channel', defaultKey: 'PageDown' },
+  { id: 'previousChannel', command: 'previousChannel', group: 'Live TV', label: 'Previous Channel', defaultKey: 'PageUp' },
+  { id: 'lastChannel', command: 'lastChannel', group: 'Live TV', label: 'Last Channel', defaultKey: 'Backquote' },
 ]);
 
 export const DEFAULT_PLAYER_KEYBINDS = Object.freeze(
@@ -49,7 +53,7 @@ function normalizeRawKey(value) {
   if (/^\d$/.test(raw)) return `Digit${raw}`;
   if (raw === 'Space') return 'Space';
   if (raw === 'Enter' || raw === 'Backspace' || raw === 'Escape') return raw;
-  if (/^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Key[A-Z]|Digit[0-9]|Numpad[A-Za-z0-9]+|F(?:[1-9]|1[0-2])|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/.test(raw)) {
+  if (/^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown|PageUp|PageDown|Key[A-Z]|Digit[0-9]|Numpad[A-Za-z0-9]+|F(?:[1-9]|1[0-2])|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/.test(raw)) {
     return raw;
   }
   return '';

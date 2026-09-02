@@ -1,0 +1,84 @@
+name: Nexora Player Release
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: Semantic version, required: true, type: string }
+      release_run_id: { description: Bound Admin release run ID, required: true, type: string }
+      channel: { description: Release channel, required: true, type: choice, options: [stable, beta] }
+      build_macos: { description: Build macOS, required: true, type: boolean, default: true }
+      build_windows: { description: Build Windows, required: true, type: boolean, default: true }
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - run: npm pkg set version="${{ inputs.version }}"
+      - run: node -e "if(!/^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$/.test(process.env.RELEASE_VERSION)) process.exit(1)"
+        env: { RELEASE_VERSION: '${{ inputs.version }}' }
+      - run: node -e "if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(process.env.RELEASE_RUN_ID)) process.exit(1)"
+        env: { RELEASE_RUN_ID: '${{ inputs.release_run_id }}' }
+      - run: npm test
+      - run: npm run build
+      - run: node --check electron/main.cjs && node --check electron/preload.cjs
+  macos:
+    if: inputs.build_macos == true
+    needs: validate
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci && npm test && npm run build
+      - run: npm pkg set version="${{ inputs.version }}"
+      - name: Require production Apple signing
+        if: inputs.channel == 'stable' && (secrets.APPLE_CERTIFICATE == '' || secrets.APPLE_ID == '' || secrets.APPLE_APP_SPECIFIC_PASSWORD == '')
+        run: echo 'BLOCKED — APPLE SIGNING CONFIGURATION REQUIRED' && exit 1
+      - run: npm run dist:mac
+      - run: mkdir -p release && shasum -a 256 dist/* > release/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with: { name: macos-artifacts, path: 'dist/*' }
+      - uses: actions/attest-build-provenance@v2
+        with: { subject-path: 'dist/*' }
+  windows:
+    if: inputs.build_windows == true
+    needs: validate
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci; npm test; npm run build
+      - run: npm pkg set version="${{ inputs.version }}"
+      - name: Require production Windows signing
+        if: inputs.channel == 'stable' && secrets.WINDOWS_CERTIFICATE == ''
+        shell: pwsh
+        run: Write-Error 'BLOCKED — WINDOWS SIGNING CONFIGURATION REQUIRED'
+      - run: npm run dist:win:x64
+      - run: Get-ChildItem dist | Get-FileHash -Algorithm SHA256 | Out-File dist/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-artifacts, path: 'dist/*' }
+      - uses: actions/attest-build-provenance@v2
+        with: { subject-path: 'dist/*' }
+  publish:
+    if: always() && needs.validate.result == 'success' && (inputs.build_macos == false || needs.macos.result == 'success') && (inputs.build_windows == false || needs.windows.result == 'success')
+    needs: [validate, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: release }
+      - uses: softprops/action-gh-release@v2
+        with:
+          repository: mpatsalide-code/Nexora-releases
+          token: ${{ secrets.RELEASE_REPO_TOKEN }}
+          tag_name: "v${{ inputs.version }}"
+          name: "Nexora Player v${{ inputs.version }}"
+          body: "Release channel: ${{ inputs.channel }}\nAdmin release run: ${{ inputs.release_run_id }}"
+          prerelease: "${{ inputs.channel == 'beta' }}"
+          files: "release/**/*"

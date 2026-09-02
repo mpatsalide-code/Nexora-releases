@@ -6,6 +6,7 @@ import {
   Cast,
   Download,
   Expand,
+  PictureInPicture2,
   Gauge,
   Info,
   Languages,
@@ -18,6 +19,7 @@ import {
   SlidersHorizontal,
   Volume2,
   VolumeX,
+  Tv,
   X,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -62,13 +64,23 @@ import {
 } from '../services/seriesService.js';
 import { fetchXtreamEpg } from '../services/xtreamService.js';
 import { formatEpgTimeRange, getMediaEpgWindow } from '../services/epgService.js';
+import { createPlaybackGenerationGuard } from './playbackGeneration.js';
+import { beginSeekRecovery, clampVODSeekTarget, completeSeekRecovery, consumeSeekRecovery, createSeekRecoveryState, getSeekGraceRemaining, isNearVODEndTarget, shouldDeferSeekFailure, shouldRecoverPostSeekFailure } from './seekRecovery.js';
+import { StreamRescueCoordinator } from './streamRescue.js';
+import { createPipRequestGate, isPipSupported } from './pipModel.js';
+import { getNextLiveChannel, getPreviousLiveChannel, toggleLastLiveChannel, updateLiveHistory } from './channelSurfing.js';
 import { fetchXtreamSeriesEpisodes } from '../services/xtreamService.js';
 import { getHistoryKey, hasActiveNexoraPlusPackage } from '../services/userDataService.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
+import { scheduleDownload } from '../services/downloadManager.js';
+import { chooseSubtitleTrack } from '../services/subtitlePreferences.js';
+import { buildPlaybackStats } from '../services/statsForNerds.js';
+import { observeProviderOperation, PLAYBACK_HEALTH_EVENTS, recordPlaybackHealthEvent } from '../services/providerHealth.js';
 import { redactDiagnosticValue } from '../services/diagnosticRedaction.js';
 import { PlayerStateCard } from './PlayerShellState.jsx';
 import { runPlayerExitContract, waitForCleanupAcknowledgement } from './playerExitContract.js';
 import { getPlayerRecoveryModel } from './playerShellModel.js';
+import { consumeStartupRecovery, createStartupRecoveryState, shouldRecoverVODStartup } from './startupRecovery.js';
 
 const STREAM_PROBE_CACHE_LIMIT = 80;
 const UI_LONG_TASK_REPORT_INTERVAL_MS = 15000;
@@ -848,6 +860,9 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
   canDownloadMedia = false,
   onOpenPanel,
   onToggleFullscreen,
+  onTogglePip,
+  onSeekStateChange,
+  onOpenStats,
   isMpvActive = false,
   mpvControlsRef = null,
   mpvControlRevision = 0,
@@ -1064,7 +1079,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     if (isLive) return null;
     const numericTime = Number(nextTime);
     if (!Number.isFinite(numericTime)) return null;
-    return Math.min(duration || numericTime, Math.max(0, numericTime));
+    return clampVODSeekTarget(numericTime, duration || numericTime);
   }
 
   function paintTimeline(nextTime) {
@@ -1095,6 +1110,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     const releaseSeekLock = () => {
       window.clearTimeout(seekUnlockTimerRef.current);
       setIsSeekBuffering(false);
+      onSeekStateChange?.(false);
       if (seekMetricRef.current.startedAt) {
         console.info('NEXORA_PLAYER_SEEK_LATENCY', {
           engine: isMpvActive ? 'mpv' : 'primary',
@@ -1113,7 +1129,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     return () => {
       video.removeEventListener('seeked', releaseSeekLock);
     };
-	  }, [isMpvActive, videoRef]);
+  }, [isMpvActive, onSeekStateChange, videoRef]);
 
   function scheduleSeek(nextTime) {
     const seekTime = normalizeTimelineTime(nextTime);
@@ -1220,6 +1236,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     pendingScrubTimeRef.current = seekTime;
     committedScrubTimeRef.current = seekTime;
     isScrubbingRef.current = true;
+    onSeekStateChange?.(true, seekTime);
     seekMetricRef.current = {
       startedAt: getPerfNow(),
       targetTime: seekTime,
@@ -1231,6 +1248,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
     seekUnlockTimerRef.current = window.setTimeout(() => {
       committedScrubTimeRef.current = null;
       isScrubbingRef.current = false;
+      onSeekStateChange?.(false);
       paintTimeline(videoRef.current?.currentTime || seekTime);
     }, 1200);
     hideTimelinePreview(true);
@@ -1563,18 +1581,32 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
           <button type="button" className="player-icon-button fullscreen-control" onClick={onToggleFullscreen} aria-label="Enter fullscreen" data-control-action="fullscreen">
             <Expand size={17} />
           </button>
+          {onTogglePip ? <button type="button" className="player-icon-button" onClick={onTogglePip} aria-label="Picture in Picture" title="Picture in Picture"><PictureInPicture2 size={17} /></button> : null}
+          {onOpenStats ? <button type="button" className="player-icon-button" onClick={onOpenStats} aria-label="Stats for Nerds" title="Stats for Nerds">ⓘ</button> : null}
         </div>
       </div>
     </div>
   );
 });
 
-export default function HlsPlayer({ user, media, settings = {}, isFavorite = false, exitRequest = null, onBack, onProgress, onChangeMedia, onUpdateSettings, onDownloadComplete, onToggleFavorite }) {
+export default function HlsPlayer({ user, media, settings = {}, isFavorite = false, exitRequest = null, onBack, onProgress, onChangeMedia, onUpdateSettings, onDownloadComplete, onToggleFavorite, liveChannels = [] }) {
   const isMacPlatform = useMemo(() => getIsMacPlatform(), []);
   const playerKeybinds = useMemo(
     () => normalizePlayerKeybinds(settings?.playerKeybinds),
     [settings?.playerKeybinds],
   );
+  const liveHistoryKey = 'nexora:last-live-channels';
+  const liveHistoryRef = useRef(() => []);
+  if (typeof liveHistoryRef.current === 'function') {
+    try { liveHistoryRef.current = JSON.parse(localStorage.getItem(liveHistoryKey) || '[]'); } catch { liveHistoryRef.current = []; }
+  }
+  const selectSurfChannel = useCallback((channel) => {
+    if (!channel || media.type !== 'live' || !onChangeMedia) return;
+    const nextHistory = updateLiveHistory(liveHistoryRef.current, media.id);
+    liveHistoryRef.current = nextHistory;
+    try { localStorage.setItem(liveHistoryKey, JSON.stringify(nextHistory)); } catch { /* ignore persistence failures */ }
+    onChangeMedia(channel);
+  }, [liveHistoryKey, media.id, media.type, onChangeMedia]);
   const videoRef = useRef(null);
   const skipForwardIndicatorRef = useRef(null);
   const skipBackwardIndicatorRef = useRef(null);
@@ -1583,7 +1615,14 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   const dashRef = useRef(null);
   const mpegtsRef = useRef(null);
   const playerRootRef = useRef(null);
+  const seekInProgressRef = useRef(false);
+  const seekFailureGraceTimerRef = useRef(null);
+  const seekRecoveryRef = useRef(null);
+  if (!seekRecoveryRef.current) seekRecoveryRef.current = createSeekRecoveryState();
+  const pipRequestRef = useRef(null);
+  if (!pipRequestRef.current) pipRequestRef.current = createPipRequestGate();
   const fallbackAttempted = useRef(false);
+  const startupRecoveryRef = useRef(createStartupRecoveryState());
   const directAttempted = useRef(false);
   const playbackEngineRef = useRef('unassigned');
   const activePlaybackEngineRef = useRef('none');
@@ -1679,9 +1718,56 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     if (liveBufferingElRef.current) liveBufferingElRef.current.hidden = !value;
   }, []);
   const [playerPanel, setPlayerPanel] = useState('none');
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [playbackStats, setPlaybackStats] = useState(null);
+  // Presentation state must be initialized before any effect dependency or
+  // callback captures it. Keeping this declaration above the Stats effect
+  // avoids a render-time temporal-dead-zone crash when Player mounts.
+  const [airplayDevices, setAirplayDevices] = useState([]);
+  const [airplayScanning, setAirplayScanning] = useState(false);
+  const [airplayConnectingId, setAirplayConnectingId] = useState('');
+  const [airplayError, setAirplayError] = useState('');
+  const [airplayStatus, setAirplayStatus] = useState(null);
+  const airplayActive = Boolean(airplayStatus?.active);
   playerPanelStateRef.current = playerPanel;
+  useEffect(() => {
+    if (!statsOpen) { setPlaybackStats(null); return undefined; }
+    const sample = () => setPlaybackStats(buildPlaybackStats({ mediaType: media.type, playbackEngine: playbackEngineRef.current, video: videoRef.current, rescueState: streamRescueRef.current?.state || 'Idle', recoveryCount: streamRescueRef.current?.attempts || 0, presentation: airplayActive ? 'AirPlay' : (document.pictureInPictureElement ? 'Picture-in-Picture' : 'Local') }));
+    sample();
+    const timer = window.setInterval(sample, 1000);
+    return () => window.clearInterval(timer);
+  }, [airplayActive, statsOpen, media.type]);
+  const handleSeekStateChange = useCallback((active, target) => {
+    seekInProgressRef.current = Boolean(active);
+    if (active) {
+      seekRecoveryRef.current = beginSeekRecovery(seekRecoveryRef.current, target);
+      window.clearTimeout(seekFailureGraceTimerRef.current);
+      setIsLiveBuffering(true);
+      setStatus('Seeking');
+      setError('');
+      setPlaybackFailureDetails(null);
+    } else if (!errorRef.current) {
+      setIsLiveBuffering(false);
+    }
+  }, [setStatus]);
   const [nextEpisodePrompt, setNextEpisodePrompt] = useState(null);
+  const [nextEpisodeCountdown, setNextEpisodeCountdown] = useState(null);
   const [xtreamEpgInfo, setXtreamEpgInfo] = useState(null);
+  const [liveOverlayVisible, setLiveOverlayVisible] = useState(false);
+  const [liveLogoFailed, setLiveLogoFailed] = useState(false);
+  const liveOverlayTimerRef = useRef(null);
+  const showLiveOverlay = useCallback(() => {
+    if (media.type !== 'live') return;
+    setLiveOverlayVisible(true);
+    window.clearTimeout(liveOverlayTimerRef.current);
+    liveOverlayTimerRef.current = window.setTimeout(() => setLiveOverlayVisible(false), 3000);
+  }, [media.type]);
+  useEffect(() => {
+    setLiveLogoFailed(false);
+    if (media.type === 'live') showLiveOverlay();
+    else setLiveOverlayVisible(false);
+    return () => window.clearTimeout(liveOverlayTimerRef.current);
+  }, [media.id, media.type, showLiveOverlay]);
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [downloadStatus, setDownloadStatus] = useState('');
   const [subtitleTracks, setSubtitleTracks] = useState([]);
@@ -1691,6 +1777,22 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   const [streamUrl, setStreamUrl] = useState('');
   const [sourceIndex, setSourceIndex] = useState(0);
   const [castDevices, setCastDevices] = useState([]);
+  const playbackGeneration = useRef(null);
+  if (!playbackGeneration.current) playbackGeneration.current = createPlaybackGenerationGuard();
+  const playbackGenerationRef = playbackGeneration.current;
+  const streamRescueRef = useRef(null);
+  if (!streamRescueRef.current) streamRescueRef.current = new StreamRescueCoordinator({ maxAttempts: 1, delays: [0], onState: (state) => {
+    const metadata = { mediaClass: media.type === 'live' ? 'Live' : media.type === 'movie' ? 'Movie' : 'Series', playbackMethod: playbackEngineRef.current || 'auto' };
+    if (state === 'recovering') recordPlaybackHealthEvent(PLAYBACK_HEALTH_EVENTS.RECOVERY_STARTED, metadata);
+    if (state === 'fallback') recordPlaybackHealthEvent(PLAYBACK_HEALTH_EVENTS.FALLBACK_USED, metadata);
+    if (state === 'idle') recordPlaybackHealthEvent(PLAYBACK_HEALTH_EVENTS.RECOVERY_SUCCEEDED, metadata);
+    if (state === 'failed') recordPlaybackHealthEvent(PLAYBACK_HEALTH_EVENTS.TERMINAL_FAILURE, { ...metadata, failureClass: 'PLAYBACK_FAILURE' });
+    // The coordinator is the authoritative source for fallback lifecycle.
+    // Keep the React render gate in sync so a transient error can never show
+    // the terminal card while rescue/fallback is still active.
+    if (state === 'issue-detected' || state === 'recovering' || state === 'fallback' || state === 'resuming') setRecoveryInFlight(true);
+    if (state === 'idle' || state === 'failed' || state === 'cancelled') setRecoveryInFlight(false);
+  } });
   const [castScanning, setCastScanning] = useState(false);
   const [castConnectingId, setCastConnectingId] = useState('');
   const [castStatus, setCastStatus] = useState(null);
@@ -1698,12 +1800,6 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   const castControlsRef = useRef({ currentTime: 0, duration: 0, paused: true, volume: 1, muted: false });
   const castLocalPlaybackRef = useRef(null);
   const remoteSeekSyncRef = useRef({ seekSequence: 0, pendingSeek: null, currentTime: 0 });
-  const [airplayDevices, setAirplayDevices] = useState([]);
-  const [airplayScanning, setAirplayScanning] = useState(false);
-  const [airplayConnectingId, setAirplayConnectingId] = useState('');
-  const [airplayError, setAirplayError] = useState('');
-  const [airplayStatus, setAirplayStatus] = useState(null);
-  const airplayActive = Boolean(airplayStatus?.active);
   const airplayControlsRef = useRef({
     currentTime: 0,
     duration: 0,
@@ -1840,6 +1936,11 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     media.seasonNumber || '',
     media.episodeNumber || '',
   ].join('|')), [media]);
+  useEffect(() => {
+    streamRescueRef.current?.cancel();
+    playbackGenerationRef.next();
+    return () => { playbackGenerationRef.next(); };
+  }, [mediaPlaybackKey, playbackGenerationRef]);
   const isHlsStream = useMemo(() => isHlsUrl(streamUrl) || isHlsUrl(sourceUrl), [sourceUrl, streamUrl]);
   const isDashStream = useMemo(() => isDashUrl(streamUrl) || isDashUrl(sourceUrl), [sourceUrl, streamUrl]);
   const isMpegTsStream = useMemo(
@@ -2032,7 +2133,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     setXtreamEpgInfo(null);
     if (media.type !== 'live' || !media.metadata?.xtream) return undefined;
 
-    fetchXtreamEpg(media)
+    observeProviderOperation('epg', () => fetchXtreamEpg(media))
       .then((items) => {
         if (cancelled) return;
         setXtreamEpgInfo(getMediaEpgWindow(media, Array.isArray(items) ? items : []));
@@ -2217,6 +2318,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     setAirplayError('');
     setAirplayConnectingId('native');
     try {
+      if (document.pictureInPictureElement && document.exitPictureInPicture) {
+        await document.exitPictureInPicture().catch(() => {});
+      }
       const result = await window.nexora?.airplayNativeOpen?.({
         url: streamUrl || getMediaStreamUrl(media),
         sourceUrl: getMediaStreamUrl(media),
@@ -2252,6 +2356,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     setAirplayError('');
     setAirplayConnectingId(device.id);
     try {
+      if (document.pictureInPictureElement && document.exitPictureInPicture) {
+        await document.exitPictureInPicture().catch(() => {});
+      }
       const result = await window.nexora?.airplayPlay?.({
         deviceId: device.id,
         url: streamUrl || getMediaStreamUrl(media),
@@ -2887,6 +2994,10 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   }, [media.type, streamHeaders]);
 
   const needsAdvancedPlayer = useCallback((reason, details = {}) => {
+    // A source that already produced playable output must not be reclassified
+    // as a codec incompatibility solely because a near-end seek hit the
+    // provider's final range/EOF boundary.
+    if (details.nearEndSeekFailure === true) return false;
     const video = videoRef.current;
     const extension = getMediaExtension(media, sourceUrl);
     const errorCode = getVideoErrorCode(details.mediaError || video?.error);
@@ -2927,6 +3038,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     if (!episode?.streamUrl || !onChangeMedia) return;
     saveCurrentProgress();
     setNextEpisodePrompt(null);
+    setNextEpisodeCountdown(null);
     onChangeMedia({
       ...episode,
       seriesTitle: episode.seriesTitle || media.seriesTitle,
@@ -2936,6 +3048,16 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       resumeTime: options.resumeTime,
     });
   }, [episodeList, media, onChangeMedia, saveCurrentProgress]);
+
+  useEffect(() => {
+    if (!nextEpisodePrompt || settings?.autoNextEpisode === false) { setNextEpisodeCountdown(null); return undefined; }
+    setNextEpisodeCountdown(10);
+    const timer = window.setInterval(() => setNextEpisodeCountdown((value) => {
+      if (value == null || value <= 1) { window.clearInterval(timer); playEpisode(nextEpisodePrompt, { resumeTime: 0 }); return null; }
+      return value - 1;
+    }), 1000);
+    return () => window.clearInterval(timer);
+  }, [nextEpisodePrompt, settings?.autoNextEpisode, playEpisode]);
 
   const playPreviousEpisode = useCallback(() => {
     if (previousSeasonEpisode) playEpisode(previousSeasonEpisode, { resumeTime: 0 });
@@ -3130,6 +3252,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 
   useEffect(() => () => {
     clearControlsHideTimer();
+    window.clearTimeout(seekFailureGraceTimerRef.current);
+    seekInProgressRef.current = false;
+    seekRecoveryRef.current = createSeekRecoveryState();
     if (mpvActiveRef.current) {
       void window.nexora?.stopMpvPlayback?.();
       mpvActiveRef.current = false;
@@ -3158,6 +3283,11 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   useEffect(() => {
     function handlePlayerShortcut(event) {
       if (event.key === 'Escape') {
+        if (statsOpen) {
+          event.preventDefault();
+          setStatsOpen(false);
+          return;
+        }
         if (playerPanel !== 'none') {
           event.preventDefault();
           closePlayerPanel();
@@ -3212,6 +3342,24 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       if (event.ctrlKey || event.shiftKey) return;
       const action = getPlayerKeybindAction(event, playerKeybinds);
       if (!action) return;
+      if (action.command === 'togglePip') { event.preventDefault(); void togglePip(); revealControls(); return; }
+
+      if (media.type === 'live' && ['nextChannel', 'previousChannel', 'lastChannel'].includes(action.id)) {
+        event.preventDefault();
+        const currentId = media.id;
+        const target = action.id === 'nextChannel'
+          ? getNextLiveChannel(liveChannels, currentId)
+          : action.id === 'previousChannel'
+            ? getPreviousLiveChannel(liveChannels, currentId)
+            : (() => {
+              const lastId = toggleLastLiveChannel(liveHistoryRef.current, currentId);
+              return liveChannels.find((channel) => channel.id === lastId) || null;
+            })();
+        if (target && target.id !== currentId) selectSurfChannel(target);
+        if (target && target.id !== currentId) showLiveOverlay();
+        revealControls();
+        return;
+      }
 
       if (mpvActiveRef.current) {
         event.preventDefault();
@@ -3349,7 +3497,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 
     window.addEventListener('keydown', handlePlayerShortcut);
     return () => window.removeEventListener('keydown', handlePlayerShortcut);
-  }, [airplayStatus?.active, airplayStatus?.mode, closePlayer, flashFeedback, knownMediaDuration, media.type, nextEpisodePrompt, playNextEpisode, playPreviousEpisode, playerKeybinds, playerPanel, restartTranscodedPlayback, revealControls, sendAirplayCommand, tvModeEnabled]);
+  }, [airplayStatus?.active, airplayStatus?.mode, closePlayer, flashFeedback, knownMediaDuration, liveChannels, media.id, media.type, nextEpisodePrompt, playNextEpisode, playPreviousEpisode, playerKeybinds, playerPanel, restartTranscodedPlayback, revealControls, selectSurfChannel, sendAirplayCommand, showLiveOverlay, tvModeEnabled]);
 
   useEffect(() => () => {
     clearControlsHideTimer();
@@ -3373,8 +3521,12 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   }, [media.id, playerPanel]);
 
   useEffect(() => {
+    seekInProgressRef.current = false;
+    seekRecoveryRef.current = createSeekRecoveryState();
+    window.clearTimeout(seekFailureGraceTimerRef.current);
     directAttempted.current = false;
     fallbackAttempted.current = false;
+    startupRecoveryRef.current = createStartupRecoveryState();
     primarySucceededRef.current = false;
     primaryFailedRef.current = false;
     staleFailureLoggedRef.current = false;
@@ -3425,6 +3577,8 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 
   useEffect(() => {
     let cancelled = false;
+    const generation = playbackGenerationRef.next();
+    const isCurrentGeneration = () => !cancelled && playbackGenerationRef.isCurrent(generation);
     setStreamUrl('');
     setStatus('Preparing stream');
     setRecoveryInFlight(false);
@@ -3502,12 +3656,12 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 
     getProxyUrl(sourceUrl, { headers: streamHeaders })
       .then((proxiedUrl) => {
-        if (!cancelled) {
+        if (isCurrentGeneration()) {
           setStreamUrl(proxiedUrl);
         }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (isCurrentGeneration()) {
           console.warn('Nexora playback diagnostic.', {
             title: media.title,
             type: media.type,
@@ -3537,6 +3691,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !streamUrl) return undefined;
+    const isCurrentGeneration = (generation) => playbackGenerationRef.isCurrent(generation);
     console.info('ENGINE_SELECTION_STARTED', {
       engine: 'primary',
       mode: playbackEngineMode,
@@ -3562,6 +3717,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     video.load();
 
     fallbackAttempted.current = false;
+    startupRecoveryRef.current = createStartupRecoveryState();
     setError('');
     setPlaybackFailureDetails(null);
     setExternalStatus('');
@@ -3913,8 +4069,133 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       revealControls();
     };
 
+    const recoverVODStartup = (reason, details = {}) => {
+      const mediaErrorCode = getVideoErrorCode(details.mediaError || video.error);
+      if (!shouldRecoverVODStartup({
+        mediaType: media.type,
+        realPlaybackStarted: realPlaybackStartedRef.current,
+        mediaErrorCode,
+        state: startupRecoveryRef.current,
+      })) return false;
+
+      startupRecoveryRef.current = consumeStartupRecovery(startupRecoveryRef.current);
+      setRecoveryInFlight(true);
+      setError('');
+      setPlaybackFailureDetails(null);
+      setStatus('Recovering stream');
+      setIsLiveBuffering(true);
+      logPlaybackDiagnostic('warn', 'Recovering VOD startup after transient media decode failure.', {
+        playbackState: 'startup-recovering',
+        startupRecoveryAttempt: startupRecoveryRef.current.attempts,
+        startupRecoveryReason: reason,
+        mediaErrorCode,
+        readyState: video.readyState,
+        networkState: video.networkState,
+      });
+
+      // Preserve the current adapter and source whenever possible. A single
+      // reload lets providers with a malformed/empty byte-zero response
+      // satisfy a fresh range request, which is the same condition that made
+      // a later user seek recover these streams in the field.
+      const hls = hlsRef.current;
+      if (hls) {
+        hls.stopLoad?.();
+        hls.recoverMediaError?.();
+        hls.startLoad?.(media.type === 'live' ? -1 : Math.max(0, Number(video.currentTime) || 0));
+      } else {
+        video.load();
+      }
+      video.play().catch(() => {});
+      return true;
+    };
+
+    const restorePendingSeekTarget = () => {
+      const pending = seekRecoveryRef.current;
+      if (!pending?.recovering || pending.target === null || media.type === 'live') return false;
+      const target = Math.max(0, Number(pending.target) || 0);
+      if (video.readyState < 1) return false;
+      const duration = Number(video.duration || media.durationSeconds || media.duration || 0);
+      const boundedTarget = clampVODSeekTarget(target, duration || target);
+      try {
+        if (Math.abs(Number(video.currentTime || 0) - boundedTarget) > 0.75) video.currentTime = boundedTarget;
+        if (video.paused) video.play().catch(() => {});
+      } catch {
+        return false;
+      }
+      return true;
+    };
+
+    const recoverVODSeek = (reason, details = {}) => {
+      if (!shouldRecoverPostSeekFailure(seekRecoveryRef.current, {
+        mediaType: media.type,
+        realPlaybackStarted: realPlaybackStartedRef.current,
+        details,
+      })) return false;
+      const nextState = consumeSeekRecovery(seekRecoveryRef.current);
+      if (!nextState) return false;
+      seekRecoveryRef.current = nextState;
+      const recoveryGeneration = playbackGenerationRef.current();
+      setRecoveryInFlight(true);
+      setError('');
+      setPlaybackFailureDetails(null);
+      setIsLiveBuffering(true);
+      setStatus('Recovering seek');
+      logPlaybackDiagnostic('warn', 'Recovering VOD playback after a post-seek media failure.', {
+        playbackState: 'seek-recovering',
+        seekRecoveryAttempt: nextState.attempts,
+        seekTarget: nextState.target,
+        seekRecoveryReason: reason,
+        mediaErrorCode: getVideoErrorCode(details.mediaError || video.error),
+      });
+      const hls = hlsRef.current;
+      if (hls) {
+        hls.stopLoad?.();
+        hls.recoverMediaError?.();
+        hls.startLoad?.(Math.max(0, nextState.target || 0));
+      } else {
+        video.load();
+      }
+      restorePendingSeekTarget();
+      window.setTimeout(() => {
+        if (!attemptActive || !playbackGenerationRef.isCurrent(recoveryGeneration)) return;
+        restorePendingSeekTarget();
+        video.play().catch(() => {});
+      }, 350);
+      return true;
+    };
+
     const failPlayback = async (reason, details = {}) => {
+      if (recoverVODSeek(reason, details)) return;
+      const seekGraceRemaining = getSeekGraceRemaining(seekRecoveryRef.current);
+      if (shouldDeferSeekFailure(seekRecoveryRef.current, Date.now(), details)) {
+        window.clearTimeout(seekFailureGraceTimerRef.current);
+        setIsLiveBuffering(true);
+        setStatus('Seeking');
+        setError('');
+        setPlaybackFailureDetails(null);
+        const seekId = seekRecoveryRef.current.id;
+        seekFailureGraceTimerRef.current = window.setTimeout(() => {
+          if (seekRecoveryRef.current.id !== seekId) return;
+          void failPlayback(reason, { ...details, seekGraceExpired: true });
+        }, seekGraceRemaining);
+        return;
+      }
+      const startupRecoveryAllowed = details.terminal !== true
+        && Number(details.httpStatus || details.hlsError?.response?.code || 0) < 400;
+      if (startupRecoveryAllowed && recoverVODStartup(reason, details)) return;
+      if (details.terminal || details.postReadyFailure || details.requiresAdvanced) recordPlaybackHealthEvent(PLAYBACK_HEALTH_EVENTS.PLAYBACK_START_FAILURE, { mediaClass: media.type === 'live' ? 'Live' : media.type === 'movie' ? 'Movie' : 'Series', playbackMethod: playbackEngineRef.current || 'auto', error: reason });
       if (fallbackAttempted.current) return;
+      if (!details.coordinated) {
+        await streamRescueRef.current?.recover({
+          reason,
+          retryPrimary: async () => {
+            await failPlayback(reason, { ...details, coordinated: true });
+            return true;
+          },
+          fallback: async () => false,
+        });
+        return;
+      }
       const allowPostReadyFailure = details.postReadyFailure === true;
       if ((activePlaybackEngineRef.current !== 'primary' || primarySucceededRef.current) && !allowPostReadyFailure) {
         // The target engine is the same as the current one (from === to) —
@@ -3950,7 +4231,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
         diagnosticDetails.hlsError?.networkDetails?.status ||
         0,
       );
-      const requiresAdvancedFallback = needsAdvancedPlayer(reason, diagnosticDetails);
+      const nearEndSeekFailure = media.type !== 'live'
+        && isNearVODEndTarget(seekRecoveryRef.current.target, video.duration || media.durationSeconds || media.duration || 0);
+      const requiresAdvancedFallback = needsAdvancedPlayer(reason, { ...diagnosticDetails, nearEndSeekFailure });
       if (!requiresAdvancedFallback && !mustUseProxy(media) && !directAttempted.current && streamUrl !== sourceUrl) {
         directAttempted.current = true;
         setStatus('Trying direct stream');
@@ -3994,6 +4277,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
         }
         mpvLaunchInFlightRef.current = true;
         mpvLaunchKeyRef.current = launchKey;
+        const fallbackGeneration = playbackGenerationRef.current();
 
         const transcodeResumeTime = media.type === 'live'
           ? 0
@@ -4034,6 +4318,10 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
           .filter((candidate) => candidate.url);
 
         void (async () => {
+          if (!playbackGenerationRef.isCurrent(fallbackGeneration)) {
+            mpvLaunchInFlightRef.current = false;
+            return;
+          }
           let result;
           if (!transcodeActiveRef.current && !transcodeLaunchInFlightRef.current && window.nexora?.startTranscodedPlayback) {
             const transcodeStartedAt = getPerfNow();
@@ -4051,6 +4339,11 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
               result = { ok: false };
             }
             transcodeLaunchInFlightRef.current = false;
+            if (!playbackGenerationRef.isCurrent(fallbackGeneration)) {
+              await window.nexora?.stopTranscodedPlayback?.();
+              mpvLaunchInFlightRef.current = false;
+              return;
+            }
             console.info('NEXORA_TRANSCODE_METRIC', {
               phase: 'startup-ready',
               elapsedMs: Math.round(getPerfNow() - transcodeStartedAt),
@@ -4088,6 +4381,11 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
               headers: streamHeaders,
               candidates: candidates.length ? candidates : [{ url: sourceUrl, headers: streamHeaders }],
             });
+            if (!playbackGenerationRef.isCurrent(fallbackGeneration)) {
+              await window.nexora?.stopMpvPlayback?.();
+              mpvLaunchInFlightRef.current = false;
+              return;
+            }
           } catch {
             result = { ok: false };
           }
@@ -4124,7 +4422,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       setExternalStatus('');
     };
 
+    const loadGeneration = playbackGenerationRef.current();
     const loadTimeout = window.setTimeout(() => {
+      if (!playbackGenerationRef.isCurrent(loadGeneration)) return;
       if (video.readyState >= 1) {
         handleStreamReady('readyState-timeout-recovery');
         return;
@@ -4143,7 +4443,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       if (!['movie', 'series', 'live'].includes(media.type)) return;
       const requiresAdvancedContainer = isAdvancedPlayerContainer(getMediaExtension(media, sourceUrl));
       if (media.type !== 'live' && !requiresAdvancedContainer) return;
+      const watchdogGeneration = playbackGenerationRef.current();
       frameWatchdog = window.setTimeout(() => {
+        if (!playbackGenerationRef.isCurrent(watchdogGeneration)) return;
         if (video.ended) return;
         if (video.paused && !requiresAdvancedContainer) return;
         const qualityMetrics = getVideoQualityMetrics(video);
@@ -4272,7 +4574,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       window.clearTimeout(audioWatchdog);
       if (!['movie', 'series', 'live'].includes(media.type)) return;
       if (typeof video.webkitAudioDecodedByteCount !== 'number') return;
+      const watchdogGeneration = playbackGenerationRef.current();
       audioWatchdog = window.setTimeout(() => {
+        if (!playbackGenerationRef.isCurrent(watchdogGeneration)) return;
         if (video.paused || video.ended) return;
         if (video.videoWidth === 0 || video.videoHeight === 0) return;
         if (video.webkitAudioDecodedByteCount > 0) return;
@@ -4332,6 +4636,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     }
 
 	    const onLoadedMetadata = () => {
+	      restorePendingSeekTarget();
 	      logMovieVideoEvent('loadedmetadata');
 	      logLiveVideoEvent('loadedmetadata');
 	      logStartupMetric('loadedmetadata', { engine: playbackEngineAttempted });
@@ -4346,6 +4651,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 	      handleStreamReady('loadeddata');
 	    };
     const onCanPlay = () => {
+	      restorePendingSeekTarget();
 	      logMovieVideoEvent('canplay');
 	      logLiveVideoEvent('canplay');
 	      logStartupMetric('canplay', { engine: playbackEngineAttempted });
@@ -4383,6 +4689,13 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 	      logStartupMetric('playing', { engine: playbackEngineAttempted });
 	      logTranscodePipelinePhase('hls-playing');
       markRealPlaybackStarted();
+      if (seekRecoveryRef.current.recovering) {
+        const pendingTarget = Number(seekRecoveryRef.current.target);
+        const targetReached = !Number.isFinite(pendingTarget)
+          || Math.abs((Number(video.currentTime) || 0) - pendingTarget) <= 3;
+        if (targetReached) seekRecoveryRef.current = completeSeekRecovery(seekRecoveryRef.current);
+      }
+      recordPlaybackHealthEvent(PLAYBACK_HEALTH_EVENTS.PLAYBACK_START_SUCCESS, { mediaClass: media.type === 'live' ? 'Live' : media.type === 'movie' ? 'Movie' : 'Series', playbackMethod: playbackEngineRef.current || 'auto' });
       setPlaybackActive(true);
       setIsLiveBuffering(false);
       setRecoveryInFlight(false);
@@ -4704,8 +5017,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
               playerEngineAttempted: playbackEngineAttempted,
             });
             if (metrics.bufferLength <= 0.75) {
+              const generation = playbackGenerationRef.current();
               window.setTimeout(() => {
-                if (!attemptActive || hlsRef.current !== hls) return;
+                if (!attemptActive || !isCurrentGeneration(generation) || hlsRef.current !== hls) return;
                 const nextMetrics = getLivePlaybackMetrics(video, hls);
                 if (nextMetrics.bufferLength > 0.75 && video.readyState >= 2) return;
                 hls.startLoad(isTrueLive ? -1 : video.currentTime || -1);
@@ -4729,8 +5043,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
             playerEngineAttempted: playbackEngineAttempted,
           });
           if (hasPlayableBuffer) {
+            const generation = playbackGenerationRef.current();
             window.setTimeout(() => {
-              if (!attemptActive || hlsRef.current !== hls) return;
+              if (!attemptActive || !isCurrentGeneration(generation) || hlsRef.current !== hls) return;
               const nextMetrics = getLivePlaybackMetrics(video, hls);
               if (nextMetrics.bufferLength > 0.75 && video.readyState >= 2) return;
               liveReconnectCountRef.current += 1;
@@ -4897,8 +5212,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
               sourceResetCount: liveSourceResetCountRef.current,
             });
             if (hasPlayableBuffer) return;
+            const generation = playbackGenerationRef.current();
             window.setTimeout(() => {
-              if (!attemptActive || mpegtsRef.current !== player) return;
+              if (!attemptActive || !isCurrentGeneration(generation) || mpegtsRef.current !== player) return;
               const nextMetrics = getLivePlaybackMetrics(video);
               if (nextMetrics.bufferLength > 0.75 && video.readyState >= 2) return;
               resetLiveEdgePlayback('mpegts-error-empty-buffer');
@@ -5068,6 +5384,13 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       }
     });
   }, [media.id, onDownloadComplete]);
+
+  useEffect(() => {
+    const preferred = chooseSubtitleTrack(subtitleTracks, settings?.subtitleLanguage || settings?.subtitlePreferences?.language);
+    if (!preferred) return;
+    const index = subtitleTracks.indexOf(preferred);
+    if (index >= 0) switchSubtitle(index);
+  }, [subtitleTracks, settings?.subtitleLanguage, settings?.subtitlePreferences?.language]);
 
   function switchSubtitle(trackIndex) {
     if (mpvActiveRef.current) {
@@ -5248,11 +5571,18 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   }
 
   function retryCurrentSourceFromError() {
-    setStatus('Retrying stream');
-    setError('');
-    setPlaybackFailureDetails(null);
-    setExternalStatus('');
-    setPlaybackRetryNonce((current) => current + 1);
+    const generation = playbackGenerationRef.current();
+    void streamRescueRef.current?.manualRetry({
+      retryPrimary: async () => {
+        if (!playbackGenerationRef.isCurrent(generation)) return false;
+        setStatus('Retrying stream');
+        setError('');
+        setPlaybackFailureDetails(null);
+        setExternalStatus('');
+        setPlaybackRetryNonce((current) => current + 1);
+        return true;
+      },
+    });
   }
 
   const showPlayerNotice = useCallback((notice) => {
@@ -5295,7 +5625,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 
     try {
       setDownloadStatus('Starting download');
-      const result = await window.nexora.downloadMedia({
+      const result = await scheduleDownload({
         mediaId: media.id,
         ownerId: user?.id || '',
         url: downloadUrl,
@@ -5412,6 +5742,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     });
 
     try {
+      if (entering && document.pictureInPictureElement && document.exitPictureInPicture) {
+        await document.exitPictureInPicture();
+      }
       if (document.fullscreenElement) {
         await document.exitFullscreen();
       } else {
@@ -5562,6 +5895,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   function dismissNextEpisodePrompt() {
     dismissedNextPromptRef.current = media.id;
     setNextEpisodePrompt(null);
+    setNextEpisodeCountdown(null);
   }
 
   const handlePlayerPointerMove = useCallback(() => {
@@ -5589,6 +5923,71 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   }, [tvModeEnabled, mediaPlaybackKey]);
 
   const isMpvPlaybackVisible = mpvActive || mpvPlaybackState === 'launching' || mpvPlaybackState === 'playing';
+  const togglePip = useCallback(async () => {
+    const video = videoRef.current;
+    if (!isPipSupported({ video, airplayActive })) return;
+    return pipRequestRef.current(async () => {
+    try {
+      if (!document.pictureInPictureElement && document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      }
+      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+      else await video.requestPictureInPicture();
+    } catch { setStatus('Picture in Picture unavailable'); }
+    });
+  }, [airplayActive]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return undefined;
+    const video = videoRef.current;
+    const artwork = getArtwork(media);
+    const title = media.type === 'series'
+      ? `${media.seriesTitle || media.title || 'Series'} · ${getEpisodeLabel(media)}`
+      : (media.title || media.name || 'Nexora');
+    const album = media.type === 'live' ? 'Live TV' : 'Nexora';
+    try {
+      if (typeof globalThis.MediaMetadata !== 'function') return undefined;
+      navigator.mediaSession.metadata = new globalThis.MediaMetadata({
+        title,
+        artist: media.type === 'live' ? 'Live TV' : 'Nexora',
+        album,
+        artwork: /^https?:\/\//i.test(String(artwork || '')) ? [{ src: artwork }] : [],
+      });
+      const setAction = (action, handler) => {
+        try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* unsupported action */ }
+      };
+      setAction('play', () => video?.play?.().catch?.(() => {}));
+      setAction('pause', () => video?.pause?.());
+      if (media.type !== 'live') {
+        setAction('seekto', (details) => {
+          if (video && Number.isFinite(details?.seekTime)) video.currentTime = Math.max(0, details.seekTime);
+        });
+        setAction('seekforward', () => { if (video) video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 10); });
+        setAction('seekbackward', () => { if (video) video.currentTime = Math.max(0, video.currentTime - 10); });
+      }
+    } catch { /* diagnostics metadata must never affect playback */ }
+    return () => {
+      for (const action of ['play', 'pause', 'seekto', 'seekforward', 'seekbackward']) {
+        try { navigator.mediaSession.setActionHandler(action, null); } catch { /* ignore */ }
+      }
+      try { navigator.mediaSession.metadata = null; } catch { /* ignore */ }
+    };
+  }, [media]);
+
+  // Player teardown is also used for profile switches and navigation. Keep
+  // browser-owned presentation state out of the next Player instance.
+  useEffect(() => () => {
+    const video = videoRef.current;
+    if (video) video.pause();
+    streamRescueRef.current?.cancel();
+    playbackGenerationRef.next();
+    if (document.pictureInPictureElement === video && document.exitPictureInPicture) {
+      void document.exitPictureInPicture().catch(() => {});
+    }
+    if (document.fullscreenElement && playerRootRef.current?.contains(document.fullscreenElement) && document.exitFullscreen) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  }, [playbackGenerationRef]);
 
   errorRef.current = error;
   mpvPlaybackStateRef.current = mpvPlaybackState;
@@ -5619,7 +6018,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     <section
       ref={playerRootRef}
       tabIndex={-1}
-      className={`hls-player content-${isSeriesContent ? 'series' : media.type === 'live' ? 'live' : 'movie'} ${isMpvPlaybackVisible ? 'engine-mpv' : 'engine-html5'} ${tvModeEnabled ? 'tv-mode' : 'desktop-mode'}`}
+      className={`hls-player subtitle-size-${['small', 'medium', 'large'].includes(settings?.subtitleSize) ? settings.subtitleSize : 'medium'} content-${isSeriesContent ? 'series' : media.type === 'live' ? 'live' : 'movie'} ${isMpvPlaybackVisible ? 'engine-mpv' : 'engine-html5'} ${tvModeEnabled ? 'tv-mode' : 'desktop-mode'}`}
       onPointerMove={handlePlayerPointerMove}
       onPointerDown={handlePlayerPointerDown}
       onFocus={handlePlayerFocus}
@@ -5631,6 +6030,19 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
         x-webkit-airplay="allow"
         airplay="allow"
       />
+      {media.type === 'live' && liveOverlayVisible ? (
+        <aside className="live-channel-overlay" aria-live="polite">
+          {(media.logoUrl || media.coverUrl || media.metadata?.epgIconUrl) && !liveLogoFailed
+            ? <img src={media.logoUrl || media.coverUrl || media.metadata?.epgIconUrl} alt="" onError={() => setLiveLogoFailed(true)} />
+            : <span className="live-channel-overlay-fallback" aria-hidden="true"><Tv size={22} /></span>}
+          <div>
+            <strong>{media.title || media.name || 'Live channel'}</strong>
+            {xtreamEpgInfo?.current?.title || media.metadata?.epgNow ? <p>Now · {xtreamEpgInfo?.current?.title || media.metadata.epgNow} {formatEpgTimeRange(xtreamEpgInfo?.current)}</p> : null}
+            {Number.isFinite(xtreamEpgInfo?.progress) ? <div className="live-channel-overlay-progress"><span style={{ width: `${xtreamEpgInfo.progress}%` }} /></div> : null}
+            {xtreamEpgInfo?.next?.title || media.metadata?.epgNext ? <p>Next · {xtreamEpgInfo?.next?.title || media.metadata.epgNext}{formatEpgTimeRange(xtreamEpgInfo?.next) ? ` · ${formatEpgTimeRange(xtreamEpgInfo.next).split(' – ')[0]}` : ''}</p> : null}
+          </div>
+        </aside>
+      ) : null}
 
       <div className="player-feedback-layer" aria-hidden="true">
         <span ref={skipBackwardIndicatorRef} className="player-feedback-badge player-feedback-badge-left" />
@@ -5651,11 +6063,13 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
               <span className="eyebrow">Up next</span>
               <h2>{getEpisodeTitle(nextEpisodePrompt)}</h2>
               <p>{getEpisodeLabel(nextEpisodePrompt)} · {getEpisodeTitle(nextEpisodePrompt)}</p>
+              {nextEpisodeCountdown != null ? <small role="status">Playing next episode in {nextEpisodeCountdown}…</small> : null}
               <div className="next-episode-actions">
                 <button type="button" className="tool-button" onClick={() => playEpisode(nextEpisodePrompt, { resumeTime: 0 })}>
                   <Play size={17} fill="currentColor" />
                   Continue
                 </button>
+                <button type="button" className="ghost-button" onClick={() => { setNextEpisodePrompt(null); setNextEpisodeCountdown(null); }} aria-label="Cancel next episode">Cancel</button>
               </div>
             </div>
           </section>
@@ -5938,6 +6352,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
           </PlayerOverlayPanel>
           </div>
         ) : null}
+        {statsOpen ? <div className="player-stats-overlay" role="dialog" aria-modal="true" aria-label="Stats for Nerds" onPointerDown={(event) => event.stopPropagation()}><button type="button" className="player-stats-close" onPointerDown={(event) => event.stopPropagation()} onClick={() => setStatsOpen(false)} aria-label="Close Stats for Nerds">×</button><h3>Stats for Nerds</h3>{playbackStats ? Object.entries(playbackStats).filter(([, value]) => value !== null && value !== undefined && value !== '').map(([label, value]) => <div key={label}><span>{label}</span><strong>{String(value)}</strong></div>) : null}</div> : null}
 
         {playerNotice ? (
           <div className="player-notice-backdrop" role="presentation" onClick={closePlayerNotice}>
@@ -6044,6 +6459,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
             canDownloadMedia={canDownloadMedia}
             onOpenPanel={openPlayerPanel}
             onToggleFullscreen={toggleFullscreen}
+            onTogglePip={togglePip}
+            onSeekStateChange={handleSeekStateChange}
+            onOpenStats={() => setStatsOpen(true)}
             isMpvActive={mpvActive}
             mpvControlsRef={mpvControlsRef}
             mpvControlRevision={mpvControlRevision}
@@ -6178,6 +6596,9 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
             canDownloadMedia={canDownloadMedia}
             onOpenPanel={openPlayerPanel}
             onToggleFullscreen={toggleFullscreen}
+            onTogglePip={togglePip}
+            onSeekStateChange={handleSeekStateChange}
+            onOpenStats={() => setStatsOpen(true)}
             isMpvActive={mpvActive}
             mpvControlsRef={mpvControlsRef}
             mpvControlRevision={mpvControlRevision}
