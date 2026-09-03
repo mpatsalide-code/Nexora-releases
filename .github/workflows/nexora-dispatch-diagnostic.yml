@@ -1,0 +1,47 @@
+name: Nexora Dispatch Diagnostic
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Semantic version to validate
+        required: true
+        type: string
+      release_run_id:
+        description: Diagnostic correlation identifier
+        required: true
+        type: string
+      channel:
+        description: Release channel
+        required: true
+        type: choice
+        options: [stable, beta]
+      build_macos:
+        description: Diagnostic macOS input
+        required: true
+        type: boolean
+      build_windows:
+        description: Diagnostic Windows input
+        required: true
+        type: boolean
+
+jobs:
+  validate-only:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate dispatch inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+          CHANNEL: ${{ inputs.channel }}
+          BUILD_MACOS: ${{ inputs.build_macos }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+        run: |
+          test -n "$VERSION"
+          test -n "$RELEASE_RUN_ID"
+          test "$CHANNEL" = stable || test "$CHANNEL" = beta
+          echo "version_present=true"
+          echo "release_run_id_present=true"
+          echo "channel=$CHANNEL"
+          echo "build_macos=$BUILD_MACOS"
+          echo "build_windows=$BUILD_WINDOWS"
