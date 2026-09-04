@@ -23,7 +23,7 @@
     "dist": "npm run build && electron-builder",
     "dist:mac": "npm run build:airplay && npm run build && electron-builder --mac",
     "dist:mac:signed": "node scripts/verify-mac-release-env.cjs && npm run dist:mac && node scripts/verify-mac-release.cjs",
-    "dist:mac:unsigned": "npm run build:airplay && npm run build && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "dist:mac:unsigned": "npm run build:airplay && npm run build && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac && node scripts/verify-mpv-package.cjs",
     "verify:mac-release": "node scripts/verify-mac-release.cjs",
     "test:security": "node --test backend/api/server.test.cjs",
     "test:downloads": "node --test electron/downloadEncryption.test.cjs electron/download-key-store.test.cjs electron/download-security-contract.test.cjs backend/proxy/proxy-server.test.cjs",
@@ -145,6 +145,10 @@
         "zip"
       ],
       "extraResources": [
+        {
+          "from": "resources/mpv",
+          "to": "mpv"
+        },
         {
           "from": "build-resources/native-airplay",
           "to": "native-airplay",
