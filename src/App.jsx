@@ -30,8 +30,8 @@ const PLAYER_OVERLAY_TRANSITION = {
   transition: { duration: 0.16, ease: 'easeOut' },
 };
 export default function App() {
-  const { user, loading: authLoading } = useAuth();
-  const userData = useUserData();
+  const { user, loading: authLoading, signOut } = useAuth();
+  const userData = useUserData(user?.id || '');
   const historyRef = useRef(userData.history);
   historyRef.current = userData.history;
   const dashboardUserDataRef = useRef(userData);
@@ -51,6 +51,7 @@ export default function App() {
   const [parentalPin, setParentalPin] = useState('');
   const [parentalError, setParentalError] = useState('');
   const [profileSelected, setProfileSelected] = useState(false);
+  const [profileOverlayMode, setProfileOverlayMode] = useState('choose');
 
   const [contentReady, setContentReady] = useState(false);
   const appReady = !authLoading && !userData.loading;
@@ -80,7 +81,17 @@ export default function App() {
     setPlayerExitRequest(null);
     setProfileSelected(true);
   }, [profileSelected, userData.updateSettings]);
-  useEffect(() => { if (!user) setProfileSelected(false); else if (profiles.length <= 1) setProfileSelected(true); }, [user, profiles.length]);
+  useEffect(() => { if (!user) { setProfileSelected(false); setProfileOverlayMode('choose'); } else if (profiles.length <= 1) setProfileSelected(true); }, [user, profiles.length]);
+  useEffect(() => {
+    if (user) return;
+    // A genuine sign-out must not leave the previous account's player or
+    // dashboard state mounted while the login surface is shown.
+    setActiveMedia(null);
+    setActiveView('home');
+    setDashboardSection('home');
+    setPlayerExitRequest(null);
+    setContentReady(false);
+  }, [user]);
   useEffect(() => {
     const stopForProfile = () => { setActiveMedia(null); setActiveView('home'); setPlayerExitRequest(null); };
     window.addEventListener('nexora-profile-switch', stopForProfile);
@@ -88,7 +99,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (!user?.id) return;
-    void trackAnalytics('app_launch', {}, { userId: user.id, appVersion: import.meta.env.VITE_APP_VERSION || '0.1.19' });
+    void trackAnalytics('app_launch', {}, { userId: user.id, appVersion: import.meta.env.VITE_APP_VERSION || '0.1.20-beta.5-manual.5' });
   }, [user?.id]);
 
   useEffect(() => {
@@ -181,7 +192,7 @@ export default function App() {
     }
     setActiveMedia(preparePlayableMedia(item));
     setActiveView('player');
-    void trackAnalytics('playback_started', { content_type: item?.type === 'live' ? 'live' : item?.type === 'series' ? 'series' : 'movie' }, { userId: user?.id, appVersion: import.meta.env.VITE_APP_VERSION || '0.1.19' });
+    void trackAnalytics('playback_started', { content_type: item?.type === 'live' ? 'live' : item?.type === 'series' ? 'series' : 'movie' }, { userId: user?.id, appVersion: import.meta.env.VITE_APP_VERSION || '0.1.20-beta.5-manual.5' });
   }, [preparePlayableMedia, user?.id]);
 
   const openPlayer = useCallback((item) => {
@@ -271,7 +282,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {appReady && user && profileGate ? <ProfileSelector profiles={profiles} onSelect={activateProfile} onManage={() => setProfileSelected(true)} /> : null}
+      {appReady && user && profileGate ? <ProfileSelector profiles={profiles} activeProfileId={userData.settings?.activeProfileId} mode={profileOverlayMode} onSelect={activateProfile} onManage={() => setProfileOverlayMode('manage')} onClose={() => setProfileOverlayMode('choose')} onChangeProfiles={(nextProfiles) => userData.updateSettings({ profiles: nextProfiles })} /> : null}
       {appReady && user && !profileGate ? (
         <div className="app-ready-shell">
           <div
@@ -291,6 +302,9 @@ export default function App() {
               nowPlaying={activeMedia && activeView !== 'player' ? { title: activeMedia.seriesTitle || activeMedia.title || 'Now playing', presentation: document.pictureInPictureElement ? 'Picture-in-Picture' : 'Playing' } : null}
               onResumePlayer={() => setActiveView('player')}
               onCatalogGenerationReady={handleCatalogGenerationReady}
+              onOpenProfileChooser={() => { setProfileOverlayMode('choose'); setProfileSelected(false); }}
+              onOpenProfileManager={() => { setProfileOverlayMode('manage'); setProfileSelected(false); }}
+              onSignOut={() => { setProfileSelected(false); void signOut?.(); }}
             />
           </div>
           <AnimatePresence>

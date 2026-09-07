@@ -2,23 +2,10 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
 import { AlertTriangle, X } from 'lucide-react';
 import { motion } from 'framer-motion';
 
-// Stable reference for the "no recent items" case below. A fresh `[]`
-// literal on every render breaks LibrarySection's categoryGroups memo (which
-// depends on this prop), forcing it to re-group and re-sort the entire
-// catalog (100k+ items, locale-aware title sort) on every unrelated
-// HomeDashboard re-render, e.g. the ~5s playback-progress autosave tick.
+// Stable reference for empty collections. A fresh `[]` literal on every render
+// causes library sections to redo work on unrelated state updates.
 const EMPTY_RECENT_ITEMS = [];
-const EMPTY_CATEGORY_GROUPS = {
-  live: EMPTY_RECENT_ITEMS,
-  movie: EMPTY_RECENT_ITEMS,
-  series: EMPTY_RECENT_ITEMS,
-};
 const PREMIUM_HISTORY_KEY = 'nexoraPremiumDestination';
-// Keep exactly one published catalog generation. WeakMap entries were only
-// collectible when React released every reference to the old playlists/array
-// keys; alternate fibers can legitimately keep those keys for another commit,
-// which made an entire superseded grouped catalog survive a source refresh.
-let catalogGroupingCache = { key: null, value: null };
 let combinedCatalogCache = [];
 const EMPTY_FAVORITE_RESOLVER_MAPS = {
   currentItems: new Map(),
@@ -79,10 +66,11 @@ import {
   getLiveChannelIdentity,
   getSelectedMediaVersion,
 } from '../services/seriesService.js';
-import { describeXtreamImportWarning, extractXtreamCredentialsFromUrl, fetchXtreamPlaylist } from '../services/xtreamService.js';
+import { extractXtreamCredentialsFromUrl } from '../services/xtreamService.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
+import { createCatalogQueryCoordinator } from '../services/catalogQueryReliability.js';
 import { scheduleDownload } from '../services/downloadManager.js';
-import { observeProviderOperation, recordCatalogCategory, recordSharedCatalogFailure } from '../services/providerHealth.js';
+import { observeProviderOperation } from '../services/providerHealth.js';
 import { invalidateCatalogSearchIndex } from '../hooks/useCatalogSearch.js';
 import { clearCatalogSearchTextCache } from '../services/catalogSearchTextCache.js';
 import { createWatchlistResolverMaps } from '../services/watchlistService.js';
@@ -97,6 +85,9 @@ const NO_DOWNLOAD_SOURCE_MESSAGE = 'This item does not expose a downloadable mov
 
 function getUniquePlaylistItems(playlists = []) {
   const itemLists = playlists
+    // Xtream records are owned by CatalogStore; playlist.items is deliberately
+    // empty for that source type and must never become a catalog fallback.
+    .filter((playlist) => playlist?.sourceType !== 'xtream')
     .map((playlist) => (Array.isArray(playlist?.items) ? playlist.items : EMPTY_RECENT_ITEMS))
     .filter((items) => items.length);
   if (!itemLists.length) return EMPTY_RECENT_ITEMS;
@@ -206,7 +197,9 @@ function HomeDashboard({
   onPlay,
   nowPlaying = null,
   onResumePlayer,
-  onCatalogGenerationReady,
+  onOpenProfileChooser,
+  onOpenProfileManager,
+  onSignOut,
 }) {
   const [selectedMovie, setSelectedMovie] = useState(null);
   const [selectedSeries, setSelectedSeries] = useState(null);
@@ -281,13 +274,149 @@ function HomeDashboard({
     removeHistoryEntry,
     updateSettings,
   } = userData;
-  const cachedCatalog = useMemo(
-    () => (catalogGroupingCache.key === playlists ? catalogGroupingCache.value : null),
-    [playlists],
+  const m3uItems = useMemo(() => getUniquePlaylistItems(playlists), [playlists]);
+  const [catalogPages, setCatalogPages] = useState({ live: [], movie: [], series: [] });
+  const [catalogTotals, setCatalogTotals] = useState({ live: 0, movie: 0, series: 0 });
+  const [catalogCategories, setCatalogCategories] = useState({ live: [], movie: [], series: [] });
+  const catalogRequestRef = useRef(new Map());
+  const catalogCoordinatorRef = useRef(createCatalogQueryCoordinator());
+
+  // Xtream catalogs live in the main-process CatalogStore. Keep the renderer
+  // view intentionally bounded: category pages receive a small first window
+  // rather than relying on the empty `playlist.items` placeholder used for
+  // persisted Xtream sources.
+  useEffect(() => {
+    let cancelled = false;
+    // Clear the previous profile's bounded window before resolving the next
+    // profile so a context switch can never flash stale catalog cards.
+    setCatalogPages({ live: [], movie: [], series: [] });
+    setCatalogTotals({ live: 0, movie: 0, series: 0 });
+    setCatalogCategories({ live: [], movie: [], series: [] });
+    catalogRequestRef.current.clear();
+    const xtreamPlaylists = playlists.filter((playlist) => (
+      playlist?.sourceType === 'xtream' && playlist.id
+        && (playlist.profileId || settings?.activeProfileId || 'default') === (settings?.activeProfileId || 'default')
+    ));
+    if (!xtreamPlaylists.length || !window.nexora?.catalog?.getItems) {
+      setCatalogPages({ live: [], movie: [], series: [] });
+      return () => { cancelled = true; };
+    }
+
+    (async () => {
+      for (const playlist of xtreamPlaylists) {
+        const identity = {
+          accountId: user?.id || 'anonymous',
+          profileId: playlist.profileId || settings?.activeProfileId || 'default',
+          playlistId: playlist.id,
+        };
+        for (const type of ['live', 'movie', 'series']) {
+          const manifest = await window.nexora.catalog.getManifest(identity);
+          const categories = await window.nexora.catalog.getCategories?.({ ...identity, type }) || [];
+          const result = await window.nexora.catalog.getItems({ ...identity, type, offset: 0, limit: 200, sort: 'title', withMeta: true });
+          if (cancelled) return;
+          const page = Array.isArray(result) ? result : result?.items;
+          if (Array.isArray(page)) {
+            setCatalogPages((current) => ({ ...current, [type]: page }));
+            setCatalogTotals((current) => ({ ...current, [type]: Number(result?.total || manifest?.counts?.[type] || page.length) }));
+          }
+          setCatalogCategories((current) => ({ ...current, [type]: Array.isArray(categories) ? categories : [] }));
+          const generation = manifest?.updatedAt || result?.generation || null;
+          catalogCoordinatorRef.current.updateContext(type, {
+            accountId: identity.accountId,
+            profileId: identity.profileId,
+            sourceId: identity.playlistId,
+            generation,
+          });
+          catalogRequestRef.current.set(type, {
+            identity,
+            sourceId: identity.playlistId,
+            offset: Array.isArray(page) ? page.length : 0,
+            total: Number(manifest?.counts?.[type] || result?.total || 0),
+            generation,
+          });
+        }
+      }
+    })().catch(() => {
+      if (!cancelled) {
+        setCatalogPages({ live: [], movie: [], series: [] });
+        setCatalogTotals({ live: 0, movie: 0, series: 0 });
+        setCatalogCategories({ live: [], movie: [], series: [] });
+      }
+    });
+    return () => { cancelled = true; };
+  }, [playlists, settings?.activeProfileId, user?.id]);
+
+  const loadMoreCatalog = useCallback(async (type) => {
+    const request = catalogRequestRef.current.get(type);
+    if (!request || request.loading || request.offset >= request.total) return;
+    request.loading = true;
+    try {
+      const result = await window.nexora.catalog.getItems({ ...request.identity, type, offset: request.offset, limit: 200, sort: 'title', withMeta: true });
+      const page = Array.isArray(result) ? result : result?.items;
+      if (!Array.isArray(page) || !page.length) return;
+      request.offset += page.length;
+      setCatalogPages((current) => {
+        const merged = [...(current[type] || []), ...page];
+        // Keep a bounded forward window; CatalogStore remains the durable source.
+        return { ...current, [type]: merged.length > 1200 ? merged.slice(-1200) : merged };
+      });
+    } finally {
+      request.loading = false;
+    }
+  }, []);
+
+  // Canonical full-store Movie query used by the filter/sort controls. The
+  // renderer receives only one bounded page; CatalogStore applies search,
+  // filters, ordering, and pagination before crossing IPC.
+  const queryCatalog = useCallback(async ({ type = 'movie', search = '', filters = {}, sort = 'default', offset = 0 } = {}) => {
+    const request = catalogRequestRef.current.get(type);
+    if (!request || !window.nexora?.catalog?.getItems) return null;
+    const query = { search, categoryId: filters.categoryId || filters.category || '', filters, sort };
+    const requestToken = catalogCoordinatorRef.current.begin(type, query);
+    const fetchPage = () => window.nexora.catalog.getItems({
+      ...request.identity, type, search, categoryId: query.categoryId || undefined, filters, sort, offset, limit: 200, withMeta: true,
+    });
+    let result = await fetchPage();
+    const observedGeneration = result?.generation || request.generation || null;
+    if (observedGeneration !== request.generation) {
+      request.generation = observedGeneration;
+      catalogCoordinatorRef.current.updateContext(type, {
+        accountId: request.identity.accountId,
+        profileId: request.identity.profileId,
+        sourceId: request.sourceId || request.identity.playlistId,
+        generation: observedGeneration,
+      });
+      // Re-request only the visible range under the new generation.
+      const refreshed = catalogCoordinatorRef.current.begin(type, query);
+      result = await fetchPage();
+      if (!catalogCoordinatorRef.current.isCurrent(refreshed)) return { stale: true, generation: observedGeneration };
+    }
+    if (!catalogCoordinatorRef.current.isCurrent(requestToken)) return { stale: true, generation: observedGeneration };
+    return Array.isArray(result) ? { items: result, total: result.length, offset, limit: result.length, hasMore: false, generation: observedGeneration } : result;
+  }, []);
+
+  const searchCatalog = useCallback(async (query) => {
+    const normalized = String(query || '').trim();
+    if (!normalized || !window.nexora?.catalog?.getItems) return { items: [], total: 0 };
+    const found = [];
+    let total = 0;
+    for (const [type, request] of catalogRequestRef.current.entries()) {
+      const result = await window.nexora.catalog.getItems({ ...request.identity, type, search: normalized, offset: 0, limit: 200, sort: 'title', withMeta: true });
+      const page = Array.isArray(result) ? result : result?.items;
+      if (Array.isArray(page)) found.push(...page);
+      total += Number(result?.total || 0);
+    }
+    return { items: found, total };
+  }, []);
+
+  const catalogItems = useMemo(
+    () => [...(catalogPages.live || []), ...(catalogPages.movie || []), ...(catalogPages.series || [])],
+    [catalogPages],
   );
+
   const importedItems = useMemo(
-    () => (cachedCatalog ? EMPTY_RECENT_ITEMS : getUniquePlaylistItems(playlists)),
-    [cachedCatalog, playlists],
+    () => getUniquePlaylistItems([{ items: m3uItems }, { items: catalogItems }]),
+    [catalogItems, m3uItems],
   );
 
   // Refresh premium status from Supabase on app load — local settings only
@@ -319,16 +448,49 @@ function HomeDashboard({
     return () => window.removeEventListener('focus', handleFocus);
   }, [user?.id, updateSettings]);
 
-  // Large Xtream panels can list hundreds of thousands of streams. Grouping
-  // that many items (title cleanup, version matching) on the main thread can
-  // freeze the UI for seconds, so it runs in a worker instead. See
-  // src/workers/catalogGroupingWorker.js.
-  const [liveItems, setLiveItems] = useState(() => cachedCatalog?.liveItems || []);
-  const [movieItems, setMovieItems] = useState(() => cachedCatalog?.movieItems || []);
-  const [seriesShows, setSeriesShows] = useState(() => cachedCatalog?.seriesShows || []);
-  const [categoryGroups, setCategoryGroups] = useState(() => cachedCatalog?.categoryGroups || EMPTY_CATEGORY_GROUPS);
-  const [isCatalogLoading, setIsCatalogLoading] = useState(() => !cachedCatalog);
-  const [catalogError, setCatalogError] = useState('');
+  const indexedCatalog = useMemo(() => {
+    const liveItems = []; const movieItems = []; const seriesShows = [];
+    const groups = { live: new Map(), movie: new Map(), series: new Map() };
+    for (const item of importedItems) {
+      const bucket = item.type === 'live' ? liveItems : item.type === 'movie' ? movieItems : item.type === 'series' ? seriesShows : null;
+      if (!bucket) continue;
+      bucket.push(item);
+      const section = item.type === 'live' ? 'live' : item.type === 'movie' ? 'movie' : 'series';
+      const category = item.categoryId || item.metadata?.categoryId || item.metadata?.groupTitle || item.category || 'Recommended';
+      if (!groups[section].has(category)) groups[section].set(category, []);
+      groups[section].get(category).push(item.id);
+    }
+    const byId = new Map(importedItems.map((item) => [item.id, item]));
+    const toGroups = (map) => Array.from(map, ([name, itemIds]) => ({
+      id: name,
+      name,
+      count: itemIds.length,
+      itemIds,
+      // References into the one canonical collection, never cloned objects.
+      items: itemIds.map((id) => byId.get(id)).filter(Boolean),
+    }));
+    const localGroups = { live: toGroups(groups.live), movie: toGroups(groups.movie), series: toGroups(groups.series) };
+    const remoteGroups = Object.fromEntries(Object.entries(catalogCategories).map(([type, entries]) => [
+      type,
+      (entries || []).filter((entry) => Number(entry?.itemCount) > 0).map((entry) => ({
+        id: String(entry.categoryId),
+        name: entry.name,
+        count: Number(entry.itemCount) || 0,
+        items: [],
+      })),
+    ]));
+    return { liveItems, movieItems, seriesShows, categoryGroups: {
+      live: remoteGroups.live?.length ? remoteGroups.live : localGroups.live,
+      movie: remoteGroups.movie?.length ? remoteGroups.movie : localGroups.movie,
+      series: remoteGroups.series?.length ? remoteGroups.series : localGroups.series,
+    } };
+  }, [catalogCategories, importedItems]);
+  const { liveItems, movieItems, seriesShows, categoryGroups } = indexedCatalog;
+  const liveTotal = catalogTotals.live || liveItems.length;
+  const movieTotal = catalogTotals.movie || movieItems.length;
+  const seriesTotal = catalogTotals.series || seriesShows.length;
+  const isCatalogLoading = false;
+  const [catalogError] = useState('');
   const [toast, setToast] = useState('');
   const toastTimerRef = useRef(0);
 
@@ -341,96 +503,7 @@ function HomeDashboard({
   }, []);
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
-  const groupingWorkerRef = useRef(null);
-  const groupingRequestIdRef = useRef(0);
-  const groupingCacheKeyRef = useRef(playlists);
-
-  useEffect(() => {
-    const worker = new Worker(new URL('../workers/catalogGroupingWorker.js', import.meta.url), { type: 'module' });
-    groupingWorkerRef.current = worker;
-    worker.onmessage = (event) => {
-      const {
-        requestId,
-        liveItems: nextLive,
-        movieItems: nextMovies,
-        seriesShows: nextSeries,
-        categoryGroups: nextCategoryGroups,
-        evidence,
-        error,
-      } = event.data || {};
-      if (requestId !== groupingRequestIdRef.current) return;
-      if (error) {
-        console.error('Nexora catalog grouping failed.', error);
-        recordSharedCatalogFailure(['live', 'movies', 'series'], error);
-        setCatalogError(error);
-        setIsCatalogLoading(false);
-        return;
-      }
-      const result = {
-        liveItems: nextLive || [],
-        movieItems: nextMovies || [],
-        seriesShows: nextSeries || [],
-        categoryGroups: nextCategoryGroups || EMPTY_CATEGORY_GROUPS,
-      };
-      for (const category of ['live', 'movies', 'series']) {
-        if (evidence?.[category]) recordCatalogCategory(category, evidence[category]);
-      }
-      catalogGroupingCache = { key: groupingCacheKeyRef.current, value: result };
-      // A combined array from the previous generation can otherwise remain
-      // strongly owned even after the grouped catalog is replaced.
-      combinedCatalogCache = [];
-      invalidateCatalogSearchIndex();
-      setLiveItems(result.liveItems);
-      setMovieItems(result.movieItems);
-      setSeriesShows(result.seriesShows);
-      setCategoryGroups(result.categoryGroups);
-      setCatalogError('');
-      setIsCatalogLoading(false);
-      if (import.meta.env.DEV) {
-        window.__nexoraCatalogGeneration = (window.__nexoraCatalogGeneration || 0) + 1;
-      }
-      clearCatalogSearchTextCache();
-      onCatalogGenerationReady?.(groupingCacheKeyRef.current);
-    };
-    worker.onerror = (event) => {
-      console.error('Nexora catalog grouping worker failed to run.', event.message || event);
-      recordSharedCatalogFailure(['live', 'movies', 'series'], event.message || 'Catalog worker unavailable.');
-      setCatalogError(event.message || 'The catalog worker stopped unexpectedly.');
-      setIsCatalogLoading(false);
-    };
-    return () => worker.terminate();
-  }, [onCatalogGenerationReady]);
-
-  useEffect(() => {
-    const cached = catalogGroupingCache.key === playlists ? catalogGroupingCache.value : null;
-    if (cached) {
-      setLiveItems(cached.liveItems);
-      setMovieItems(cached.movieItems);
-      setSeriesShows(cached.seriesShows);
-      setCategoryGroups(cached.categoryGroups);
-      setCatalogError('');
-      setIsCatalogLoading(false);
-      return;
-    }
-
-    const worker = groupingWorkerRef.current;
-    if (!worker) return;
-    setCatalogError('');
-    setIsCatalogLoading(true);
-    groupingCacheKeyRef.current = playlists;
-    groupingRequestIdRef.current += 1;
-    worker.postMessage({ requestId: groupingRequestIdRef.current, importedItems });
-  }, [importedItems, playlists]);
-
-  const retryCatalogGrouping = useCallback(() => {
-    const worker = groupingWorkerRef.current;
-    if (!worker) return;
-    setCatalogError('');
-    setIsCatalogLoading(true);
-    groupingCacheKeyRef.current = playlists;
-    groupingRequestIdRef.current += 1;
-    worker.postMessage({ requestId: groupingRequestIdRef.current, importedItems });
-  }, [importedItems, playlists]);
+  const retryCatalogGrouping = useCallback(() => {}, []);
 
   const groupedCatalogItems = useMemo(
     () => (currentSection === 'search'
@@ -990,17 +1063,20 @@ function HomeDashboard({
     invalidateCatalogSearchIndex();
 
     if (playlist.sourceType === 'xtream') {
-      const items = await observeProviderOperation('catalogLive', () => fetchXtreamPlaylist(playlist.xtream || { serverUrl: playlist.sourceUrl }, playlist.name));
+      if (!window.nexora?.catalog?.refresh) throw new Error('Catalog refresh is unavailable in this build.');
+      const manifest = await observeProviderOperation('catalogLive', () => window.nexora.catalog.refresh({
+        accountId: user?.id || 'anonymous',
+        profileId: playlist.profileId || settings?.activeProfileId || 'default',
+        playlistId: playlist.id,
+        credentials: playlist.xtream || { serverUrl: playlist.sourceUrl },
+      }));
       await updatePlaylist({
         ...playlist,
-        items,
-        itemCount: items.length,
-        accountInfo: items.importInfo?.account || playlist.accountInfo || null,
+        items: [],
+        itemCount: Object.values(manifest?.counts || {}).reduce((sum, count) => sum + count, 0),
         updatedAt: new Date().toISOString(),
       });
-      const importWarning = describeXtreamImportWarning(items.importInfo?.failedCategories);
-      if (importWarning) showToast(importWarning);
-      return items.length;
+      return Object.values(manifest?.counts || {}).reduce((sum, count) => sum + count, 0);
     }
 
     if (!playlist.sourceUrl) {
@@ -1013,20 +1089,21 @@ function HomeDashboard({
         ...xtreamCredentials,
         streamFormat: playlist.xtream?.streamFormat || getStreamFormatFromUrl(playlist.sourceUrl),
       };
-      const items = await observeProviderOperation('catalog', () => fetchXtreamPlaylist(xtreamImport, playlist.name));
+      if (!window.nexora?.catalog?.refresh) throw new Error('Catalog refresh is unavailable in this build.');
+      const manifest = await observeProviderOperation('catalog', () => window.nexora.catalog.refresh({
+        accountId: user?.id || 'anonymous', profileId: playlist.profileId || settings?.activeProfileId || 'default', playlistId: playlist.id, credentials: xtreamImport,
+      }));
+      const itemCount = Object.values(manifest?.counts || {}).reduce((sum, count) => sum + count, 0);
       await updatePlaylist({
         ...playlist,
         sourceType: 'xtream',
         sourceUrl: xtreamImport.serverUrl,
         xtream: xtreamImport,
-        items,
-        itemCount: items.length,
-        accountInfo: items.importInfo?.account || playlist.accountInfo || null,
+        items: [],
+        itemCount,
         updatedAt: new Date().toISOString(),
       });
-      const importWarning = describeXtreamImportWarning(items.importInfo?.failedCategories);
-      if (importWarning) showToast(importWarning);
-      return items.length;
+      return itemCount;
     }
 
     const items = await observeProviderOperation('catalog', () => fetchM3uPlaylist(playlist.sourceUrl, playlist.name));
@@ -1037,7 +1114,7 @@ function HomeDashboard({
       updatedAt: new Date().toISOString(),
     });
     return items.length;
-  }, [updatePlaylist, showToast]);
+  }, [settings?.activeProfileId, updatePlaylist, showToast, user?.id]);
 
   // Providers add new movies/series/channels without any push notification, so the
   // only way to pick them up is polling. Refs (not the playlists/reloadPlaylist
@@ -1093,6 +1170,11 @@ function HomeDashboard({
       onSelectSection={handleSelectSection}
       nowPlaying={nowPlaying}
       onResumePlayer={onResumePlayer}
+      profile={((userData?.settings?.profiles || []).find((item) => item.profileId === userData?.settings?.activeProfileId) || userData?.settings?.profiles?.[0])}
+      onOpenProfileChooser={onOpenProfileChooser}
+      onOpenProfileManager={onOpenProfileManager}
+      onOpenAccount={() => openAccountSettings()}
+      onSignOut={onSignOut}
     />
   );
 
@@ -1133,15 +1215,20 @@ function HomeDashboard({
               onPlay={playMedia}
               onToggleFavorite={toggleGroupedFavorite}
               isCatalogLoading={isCatalogLoading}
+              totalCount={liveTotal}
+              onLoadMore={() => loadMoreCatalog('live')}
+              onCatalogQuery={queryCatalog}
             />
           ) : currentSection === 'search' ? (
             <SearchSection
               userId={user?.id}
+              profileId={settings?.activeProfileId || 'default'}
               items={searchableCatalogItems}
               onPlay={playMedia}
               onSelectMovie={handleSelectMovie}
               onSelectSeries={handleSelectSeries}
               isCatalogLoading={isCatalogLoading}
+              onCatalogSearch={searchCatalog}
             />
           ) : currentSection === 'movie' ? (
             <MoviesSection
@@ -1157,6 +1244,9 @@ function HomeDashboard({
               onSearch={() => handleSelectSection('search')}
               onOpenAccount={openAccountSettings}
               onOpenPremium={openPremiumUpgrade}
+              totalCount={movieTotal}
+              onLoadMore={() => loadMoreCatalog('movie')}
+              onCatalogQuery={queryCatalog}
             />
           ) : currentSection === 'series' ? (
             <SeriesSection
@@ -1172,6 +1262,9 @@ function HomeDashboard({
               onSearch={() => handleSelectSection('search')}
               onOpenAccount={openAccountSettings}
               onOpenPremium={openPremiumUpgrade}
+              totalCount={seriesTotal}
+              onLoadMore={() => loadMoreCatalog('series')}
+              onCatalogQuery={queryCatalog}
             />
           ) : currentSection === 'favorites' ? (
             <FavoritesSection

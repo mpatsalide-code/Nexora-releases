@@ -5,6 +5,7 @@ import { useDebounce } from '../hooks/useDebounce.js';
 import { getCachedAssetUrl, isAssetUrlFailed, markAssetUrlFailed, proxifyAssetUrl } from '../services/proxyClient.js';
 import { getFavoriteKey } from '../services/userDataService.js';
 import AnimatedSearchField from './AnimatedSearchField.jsx';
+import CategorySelector from './CategorySelector.jsx';
 import DashboardTopBar from './DashboardTopBar.jsx';
 
 const INITIAL_VISIBLE_COUNT = 42;
@@ -183,6 +184,9 @@ function MoviesSection({
   onSearch,
   onOpenAccount,
   onOpenPremium,
+  totalCount = items.length,
+  onLoadMore,
+  onCatalogQuery,
 }) {
   const sectionRef = useRef(null);
   const searchRef = useRef(null);
@@ -193,8 +197,34 @@ function MoviesSection({
   const [language, setLanguage] = useState('all');
   const [sort, setSort] = useState('default');
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
+  const [remoteItems, setRemoteItems] = useState(null);
+  const [remoteTotal, setRemoteTotal] = useState(totalCount);
+  const queryIdRef = useRef(0);
+  const remoteOffsetRef = useRef(0);
+  const [rangeError, setRangeError] = useState(null);
   const [filterOptions, setFilterOptions] = useState(() => movieFilterOptionsCache.get(items) || EMPTY_FILTER_OPTIONS);
   const normalizedQuery = deferredQuery.trim().toLowerCase();
+  useEffect(() => {
+    if (category !== 'all' && !categoryGroups.some((group) => String(group?.id || group?.name) === String(category))) setCategory('all');
+  }, [category, categoryGroups]);
+  useEffect(() => {
+    if (!onCatalogQuery) return undefined;
+    const queryId = ++queryIdRef.current;
+    remoteOffsetRef.current = 0;
+    setRemoteItems([]);
+    setRemoteTotal(0);
+    onCatalogQuery({ type: 'movie', search: normalizedQuery, filters: { categoryId: category !== 'all' ? category : undefined, year: year !== 'all' ? year : undefined, language: language !== 'all' ? language : undefined }, sort, offset: 0 })
+      .then((result) => {
+        if (result?.stale) return;
+        if (queryId !== queryIdRef.current) return;
+        if (!result) { setRemoteItems(null); setRemoteTotal(totalCount); return; }
+        const page = Array.isArray(result?.items) ? result.items : [];
+        setRemoteItems(page);
+        setRemoteTotal(Number(result?.total || 0));
+        remoteOffsetRef.current = page.length;
+      }).catch(() => {});
+    return () => { queryIdRef.current += 1; };
+  }, [category, language, normalizedQuery, onCatalogQuery, sort, year]);
   const {
     resultIndexes,
     isIndexing,
@@ -203,9 +233,6 @@ function MoviesSection({
     searchError,
   } = useCatalogSearch(items, normalizedQuery, createSearchDocument);
 
-  const categoryOptions = useMemo(() => categoryGroups
-    .filter((group) => group?.name && Number(group.count || group.items?.length || 0) > 0)
-    .map((group) => ({ value: group.id || group.name, label: group.name, count: group.count || group.items.length })), [categoryGroups]);
 
   const yearOptions = filterOptions.years;
   const languageOptions = filterOptions.languages;
@@ -236,12 +263,14 @@ function MoviesSection({
   const favoriteKeys = useMemo(() => new Set(favorites.map(getFavoriteKey).filter(Boolean)), [favorites]);
 
   const queriedItems = useMemo(() => {
+    if (remoteItems) return remoteItems;
     if (!normalizedQuery) return items;
     if (workerAvailable) return resultIndexes.map((index) => items[index]).filter(Boolean);
     return items.filter((item) => getSearchText(item).includes(normalizedQuery));
-  }, [items, normalizedQuery, resultIndexes, workerAvailable]);
+  }, [items, normalizedQuery, remoteItems, resultIndexes, workerAvailable]);
 
   const filteredItems = useMemo(() => {
+    if (remoteItems) return queriedItems;
     let nextItems = queriedItems;
     if (category !== 'all') {
       const selectedGroup = categoryGroups.find((group) => (group.id || group.name) === category);
@@ -256,7 +285,7 @@ function MoviesSection({
       nextItems = [...nextItems].sort((a, b) => (getYear(b) || '0').localeCompare(getYear(a) || '0'));
     }
     return nextItems;
-  }, [category, categoryGroups, language, queriedItems, sort, year]);
+  }, [category, categoryGroups, language, queriedItems, remoteItems, sort, year]);
 
   const visibleItems = useMemo(() => filteredItems.slice(0, visibleCount), [filteredItems, visibleCount]);
 
@@ -289,8 +318,9 @@ function MoviesSection({
 
   const showLoading = isCatalogLoading && items.length === 0;
   const showError = Boolean(catalogError || searchError);
-  const showEmpty = !showLoading && !showError && items.length === 0;
-  const showNoResults = !showLoading && !showError && items.length > 0 && filteredItems.length === 0;
+  const effectiveTotalCount = remoteItems ? remoteTotal : totalCount;
+  const showEmpty = !showLoading && !showError && effectiveTotalCount === 0;
+  const showNoResults = !showLoading && !showError && effectiveTotalCount > 0 && filteredItems.length === 0;
   const searchBusy = query !== deferredQuery || isSearching || (Boolean(normalizedQuery) && isIndexing);
 
   return (
@@ -301,7 +331,7 @@ function MoviesSection({
         <div className="movies-heading-row">
           <div>
             <h1>Movies</h1>
-            <p>{isCatalogLoading ? 'Loading your movie catalog…' : `${items.length.toLocaleString()} movie${items.length === 1 ? '' : 's'} from your connected source`}</p>
+            <p>{isCatalogLoading ? 'Loading your movie catalog…' : `${totalCount.toLocaleString()} movie${totalCount === 1 ? '' : 's'} from your connected source`}</p>
           </div>
           <AnimatedSearchField
             ref={searchRef}
@@ -314,14 +344,7 @@ function MoviesSection({
         </div>
 
         <div className="movies-filters" aria-label="Movie filters">
-          <button type="button" className={category === 'all' ? 'is-active' : ''} onClick={() => setCategory('all')}>All</button>
-          <label>
-            <span className="sr-only">Genre</span>
-            <select value={category} onChange={(event) => setCategory(event.target.value)} disabled={!categoryOptions.length}>
-              <option value="all">Genre</option>
-              {categoryOptions.map((option) => <option key={option.value} value={option.value}>{option.label} ({option.count})</option>)}
-            </select>
-          </label>
+          <CategorySelector categories={categoryGroups} value={category} onChange={setCategory} label="Movie" />
           {yearOptions.length ? (
             <label>
               <span className="sr-only">Year</span>
@@ -393,9 +416,29 @@ function MoviesSection({
               />
             ))}
           </div>
-          {visibleItems.length < filteredItems.length ? (
-            <button type="button" className="movies-load-more" onClick={() => setVisibleCount((count) => count + VISIBLE_BATCH_SIZE)}>
-              Show more <span>{(filteredItems.length - visibleItems.length).toLocaleString()} remaining</span>
+          {rangeError ? <div className="catalog-range-error" role="alert">Range {rangeError.offset.toLocaleString()} failed. <button type="button" onClick={() => {
+            const offset = rangeError.offset;
+            setRangeError(null);
+            onCatalogQuery?.({ type: 'movie', search: normalizedQuery, filters: { categoryId: category !== 'all' ? category : undefined, year: year !== 'all' ? year : undefined, language: language !== 'all' ? language : undefined }, sort, offset })
+              .then((result) => { if (result?.stale) return; const page = Array.isArray(result?.items) ? result.items : []; setRemoteItems((current) => [...(current || []), ...page].slice(-1200)); remoteOffsetRef.current = offset + page.length; setRemoteTotal(Number(result?.total || 0)); })
+              .catch((error) => setRangeError({ offset, error: error?.message || 'This range could not be loaded.' }));
+          }}>Retry range</button></div> : null}
+          {visibleItems.length < effectiveTotalCount ? (
+            <button type="button" className="movies-load-more" onClick={() => {
+              if (remoteItems && onCatalogQuery) {
+                const offset = remoteOffsetRef.current;
+                onCatalogQuery({ type: 'movie', search: normalizedQuery, filters: { categoryId: category !== 'all' ? category : undefined, year: year !== 'all' ? year : undefined, language: language !== 'all' ? language : undefined }, sort, offset })
+                  .then((result) => {
+                    if (result?.stale) return;
+                    const page = Array.isArray(result?.items) ? result.items : [];
+                    setRemoteItems((current) => [...(current || []), ...page].slice(-1200));
+                    remoteOffsetRef.current += page.length;
+                    setRemoteTotal(Number(result?.total || 0));
+                  }).catch((error) => setRangeError({ offset, error: error?.message || 'This range could not be loaded.' }));
+              } else if (visibleCount < filteredItems.length) setVisibleCount((count) => count + VISIBLE_BATCH_SIZE);
+              else onLoadMore?.();
+            }}>
+              Show more <span>{Math.max(0, effectiveTotalCount - visibleItems.length).toLocaleString()} remaining</span>
             </button>
           ) : null}
         </>

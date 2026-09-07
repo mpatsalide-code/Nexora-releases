@@ -26,6 +26,8 @@ import { useAuth } from '../auth/AuthProvider.jsx';
 import { NEXORA_THEME_OPTIONS, normalizeNexoraTheme } from '../services/themeService.js';
 import { getPremiumPlanDisplayName } from '../services/premiumPlanLabels.js';
 import NexoraWordmark from './NexoraWordmark.jsx';
+import ProfileManager from './ProfileManager.jsx';
+import ProfileSelector from './ProfileSelector.jsx';
 import {
   DEFAULT_PLAYER_KEYBINDS,
   PLAYER_KEYBIND_ACTIONS,
@@ -43,6 +45,8 @@ import {
   isValidParentalPin,
   verifyParentalPin,
 } from '../services/userDataService.js';
+import { getProviderHealthRows, readProviderSignals, subscribeProviderHealth } from '../services/providerHealth.js';
+import { analyticsConsentEnabled, setAnalyticsConsent } from '../services/analyticsService.js';
 
 const SourceManager = lazy(() => import('./SourceManager.jsx'));
 
@@ -117,7 +121,7 @@ function SettingsRow({ icon: Icon, title, detail, children, unavailable = false 
   );
 }
 
-function SettingsToggle({ checked, label, onChange }) {
+export function NexoraSwitch({ checked, label, onChange, disabled = false }) {
   return (
     <button
       type="button"
@@ -125,12 +129,34 @@ function SettingsToggle({ checked, label, onChange }) {
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
     >
-      <span aria-hidden="true" />
+      <span className="settings-switch-track" aria-hidden="true"><span className="settings-switch-thumb" /></span>
       <small>{checked ? 'On' : 'Off'}</small>
     </button>
   );
+}
+
+function SettingsToggle(props) { return <NexoraSwitch {...props} />; }
+
+function SettingsGroup({ id, title, description, icon: Icon, open, onToggle, children }) {
+  return (
+    <section className={`settings-accordion${open ? ' is-open' : ''}`}>
+      <h2>
+        <button type="button" className="settings-accordion-trigger" aria-expanded={open} aria-controls={`${id}-content`} onClick={onToggle}>
+          {Icon ? <Icon size={18} aria-hidden="true" /> : null}
+          <span><strong>{title}</strong>{description ? <small>{description}</small> : null}</span>
+          <ChevronRight size={17} aria-hidden="true" />
+        </button>
+      </h2>
+      <div id={`${id}-content`} className="settings-accordion-content" hidden={!open}>{children}</div>
+    </section>
+  );
+}
+
+export function NexoraSelect({ label, children, ...props }) {
+  return <span className="nexora-select-wrap"><select aria-label={label} {...props}>{children}</select><ChevronRight size={15} aria-hidden="true" /></span>;
 }
 
 function KeybindsSection({ value, onChange }) {
@@ -195,7 +221,7 @@ function KeybindsSection({ value, onChange }) {
     setCaptureError('');
   }
 
-  const groups = ['Playback', 'Audio', 'Display'];
+  const groups = ['Playback', 'Audio', 'Display', 'Live TV'];
   return (
     <div className="settings-keybinds" aria-label="Keyboard shortcuts">
       <div className="settings-keybinds-header">
@@ -261,12 +287,15 @@ function SettingsSection({
   resetToken = 0,
 }) {
   const [activeTab, setActiveTab] = useState('general');
+  const [accordionOpen, setAccordionOpen] = useState(true);
+  const settingsPanelRef = useRef(null);
   const [settingsSubview, setSettingsSubview] = useState(ROOT_VIEW);
   const [appInfo, setAppInfo] = useState(null);
   const [updateState, setUpdateState] = useState({ status: 'idle', message: '' });
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [relaunching, setRelaunching] = useState(false);
   const [relaunchError, setRelaunchError] = useState('');
+  const [providerSignals, setProviderSignals] = useState(() => readProviderSignals());
   const [signingOut, setSigningOut] = useState(false);
   const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
   const [parentalUnlocked, setParentalUnlocked] = useState(false);
@@ -276,6 +305,7 @@ function SettingsSection({
   const [parentalMessage, setParentalMessage] = useState('');
   const [parentalError, setParentalError] = useState('');
   const [avatarError, setAvatarError] = useState('');
+  const [profileMode, setProfileMode] = useState(null);
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalStatus, setPortalStatus] = useState('');
   const avatarInputRef = useRef(null);
@@ -285,6 +315,11 @@ function SettingsSection({
   const parentalEnabled = hasParentalPin(settings);
   const premiumEnabled = hasActiveNexoraPlusPackage(settings);
   const profileAvatar = settings?.profileAvatar || user?.user_metadata?.avatar_url || '';
+  useEffect(() => subscribeProviderHealth(setProviderSignals), []);
+  useEffect(() => {
+    setAccordionOpen(true);
+    settingsPanelRef.current?.scrollTo?.({ top: 0, behavior: 'auto' });
+  }, [activeTab]);
 
   async function handleManageSubscription() {
     if (portalBusy) return;
@@ -356,6 +391,7 @@ function SettingsSection({
 
   useEffect(() => {
     setActiveTab(SETTINGS_TABS.some((tab) => tab.id === initialTab) ? initialTab : 'general');
+    setAccordionOpen(true);
     setSettingsSubview(ROOT_VIEW);
     setSignOutConfirmOpen(false);
     setParentalUnlocked(false);
@@ -600,12 +636,17 @@ function SettingsSection({
   function renderGeneral() {
     return (
       <div className="settings-reference-group" aria-label="General settings">
+        {getProviderHealthRows(providerSignals).map((row) => (
+          <SettingsRow key={row.key} icon={ShieldCheck} title={row.key === 'overall' ? 'Provider Health' : row.label} detail={row.key === 'overall' ? 'Local connection status from recent catalog, EPG, and playback activity.' : `Independent ${row.label} health evidence.`}>
+            <span className="settings-status-label"><Check size={14} /> {row.state.charAt(0) + row.state.slice(1).toLowerCase()}</span>
+          </SettingsRow>
+        ))}
         <SettingsRow icon={Palette} title="Appearance" detail="Choose Nexora's real accent theme.">
-          <select aria-label="Appearance theme" value={currentTheme} onChange={(event) => onThemeChange?.(event.target.value)}>
+          <NexoraSelect label="Appearance theme" value={currentTheme} onChange={(event) => onThemeChange?.(event.target.value)}>
             {NEXORA_THEME_OPTIONS.map((theme) => (
               <option key={theme.id} value={theme.id}>{theme.displayName}</option>
             ))}
-          </select>
+          </NexoraSelect>
         </SettingsRow>
         <SettingsRow
           icon={RefreshCw}
@@ -616,6 +657,9 @@ function SettingsSection({
             <RefreshCw size={15} className={relaunching ? 'settings-reload-spinning' : ''} />
             {relaunching ? 'Restarting…' : 'Reload app'}
           </button>
+        </SettingsRow>
+        <SettingsRow icon={ShieldCheck} title="Product analytics" detail="Optional, privacy-conscious usage measurements. No searches, URLs, credentials, or message content are collected.">
+          <SettingsToggle checked={analyticsConsentEnabled()} label="Product analytics" onChange={(value) => { setAnalyticsConsent(value); onUpdateSettings?.({ analyticsConsent: value }); }} />
         </SettingsRow>
         <SettingsRow icon={Languages} title="Language" detail="The current Nexora interface is available in English only." unavailable>
           <span className="settings-unavailable-label">English</span>
@@ -641,6 +685,9 @@ function SettingsSection({
         <SettingsRow icon={RefreshCw} title="Resume Playback" detail="Nexora automatically resumes genuine saved progress; there is no separate preference." unavailable>
           <span className="settings-status-label"><Check size={14} /> Automatic</span>
         </SettingsRow>
+        <SettingsRow icon={RefreshCw} title="Automatically play next episode" detail="Start the next episode when a Series episode ends.">
+          <SettingsToggle checked={settings?.autoNextEpisode !== false} label="Automatically play next episode" onChange={(value) => onUpdateSettings?.({ autoNextEpisode: value })} />
+        </SettingsRow>
         <SettingsRow icon={Info} title="Stream Selection" detail="Quality, audio source, and fallback handling remain automatic or are chosen per title in the player." unavailable>
           <span className="settings-unavailable-label">Per title</span>
         </SettingsRow>
@@ -661,6 +708,8 @@ function SettingsSection({
     return (
       <Suspense fallback={<div className="settings-source-loading" role="status">Loading source management…</div>}>
         <SourceManager
+          user={user}
+          activeProfileId={settings?.activeProfileId || 'default'}
           variant="settings"
           playlists={playlists}
           onImportPlaylist={onImportPlaylist}
@@ -673,25 +722,47 @@ function SettingsSection({
 
   function renderSubtitles() {
     return (
-      <div className="settings-reference-group settings-reference-empty-tab" aria-label="Subtitle settings">
-        <Subtitles size={26} aria-hidden="true" />
-        <div>
-          <h2>Subtitles are managed per stream</h2>
-          <p>Nexora exposes subtitle tracks supplied by the current channel, movie, or episode directly in the player. This build does not yet have a global subtitle language or appearance preference.</p>
-        </div>
+      <div className="settings-reference-group" aria-label="Subtitle settings">
+        <SettingsRow icon={Subtitles} title="Preferred language" detail="Choose a stable language match when available.">
+          <NexoraSelect label="Preferred subtitle language" value={settings?.subtitleLanguage || ''} onChange={(event) => onUpdateSettings?.({ subtitleLanguage: event.target.value })}>
+            <option value="">Automatic</option><option value="en">English</option><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option>
+          </NexoraSelect>
+        </SettingsRow>
+        <SettingsRow icon={Subtitles} title="Subtitle size" detail="Applied when the playback engine supports styling.">
+          <NexoraSelect label="Subtitle size" value={settings?.subtitleSize || 'medium'} onChange={(event) => onUpdateSettings?.({ subtitleSize: event.target.value })}>
+            <option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option>
+          </NexoraSelect>
+        </SettingsRow>
       </div>
     );
   }
 
   function renderAccount() {
+    const profiles = Array.isArray(settings?.profiles) && settings.profiles.length ? settings.profiles : [{ profileId: 'default', displayName: 'Main Profile', avatar: 'blue' }];
+    const activeProfile = profiles.find((profile) => profile.profileId === settings?.activeProfileId) || profiles[0];
+    const switchProfile = (profileId) => {
+      if (!profileId || profileId === activeProfile.profileId) { setProfileMode(null); return; }
+      window.dispatchEvent(new window.CustomEvent('nexora-profile-switch'));
+      onUpdateSettings?.({ activeProfileId: profileId });
+      setProfileMode(null);
+    };
     return (
       <div className="settings-reference-group" aria-label="Account settings">
+        <div className="settings-subsection-label">Profiles</div>
+        <SettingsRow icon={UserRound} title="Current profile" detail="Sources, watchlists, and viewing history stay separate by profile.">
+          <div className="settings-profile-summary"><span className={`profile-avatar profile-avatar-${activeProfile.avatar || 'blue'}`}>{String(activeProfile.displayName || 'Profile').slice(0, 1).toUpperCase()}</span><strong>{activeProfile.displayName}</strong><button type="button" className="settings-row-action" onClick={() => setProfileMode('choose')}>Switch Profile</button><button type="button" className="settings-row-action" onClick={() => setProfileMode('manage')}>Manage Profiles</button></div>
+        </SettingsRow>
+        {profileMode === 'manage' ? <ProfileManager profiles={profiles} activeProfileId={activeProfile.profileId} onChange={(nextProfiles) => onUpdateSettings?.({ profiles: nextProfiles })} /> : null}
+        {profileMode === 'choose' ? <ProfileSelector profiles={profiles} activeProfileId={activeProfile.profileId} onSelect={switchProfile} onManage={() => setProfileMode('manage')} onClose={() => setProfileMode(null)} /> : null}
+        <div className="settings-subsection-label">Account</div>
         <SettingsRow icon={UserRound} title={user?.email || 'Signed-in profile'} detail="Current Nexora account">
           <button type="button" className="settings-row-action" onClick={() => openSubview(ACCOUNT_VIEW)}>Manage <ChevronRight size={15} /></button>
         </SettingsRow>
+        <div className="settings-subsection-label">Security</div>
         <SettingsRow icon={ShieldCheck} title="Parental Controls" detail={parentalEnabled ? 'PIN protection is configured on this device.' : 'No parental PIN is configured.'}>
           <button type="button" className="settings-row-action" onClick={() => openSubview(PARENTAL_VIEW)}>Manage <ChevronRight size={15} /></button>
         </SettingsRow>
+        <div className="settings-subsection-label">Session</div>
         <SettingsRow icon={LogOut} title="Sign Out" detail="End this session and return to Login.">
           <button type="button" className="settings-signout-button" onClick={() => setSignOutConfirmOpen(true)}>Sign out</button>
         </SettingsRow>
@@ -706,7 +777,7 @@ function SettingsSection({
           <NexoraWordmark className="settings-about-wordmark" />
           <div>
             <strong>Nexora</strong>
-            <span>Version {appInfo?.version || '0.1.9'}</span>
+            <span>Version {appInfo?.version || '0.1.20-beta.5-manual.5'}</span>
           </div>
           <span className="settings-unavailable-label">{platformLabel(appInfo?.platform || window.nexora?.platform)}</span>
         </div>
@@ -953,18 +1024,27 @@ function SettingsSection({
         ))}
       </div>
       <section
+        ref={settingsPanelRef}
         className={`settings-reference-panel${activeTab === 'sources' ? ' settings-sources-panel' : ''}`}
         role="tabpanel"
         aria-label={`${SETTINGS_TABS.find((tab) => tab.id === activeTab)?.label} settings`}
       >
-        {activeTab === 'general' ? renderGeneral() : null}
-        {activeTab === 'sources' ? renderSources() : null}
-        {activeTab === 'playback' ? renderPlayback() : null}
-        {activeTab === 'subtitles' ? renderSubtitles() : null}
-        {activeTab === 'account' ? renderAccount() : null}
-        {activeTab === 'premium' ? renderPremium() : null}
-        {activeTab === 'keybinds' ? renderKeybinds() : null}
-        {activeTab === 'about' ? renderAbout() : null}
+        <SettingsGroup
+          id={`settings-${activeTab}`}
+          title={{ general: 'Appearance & health', sources: 'Connected sources', playback: 'Playback behavior', subtitles: 'Subtitle preferences', account: 'Profiles & account', premium: 'Membership & billing', keybinds: 'Keyboard controls', about: 'Nexora & updates' }[activeTab]}
+          description=""
+          open={accordionOpen}
+          onToggle={() => setAccordionOpen((value) => !value)}
+        >
+          {activeTab === 'general' ? renderGeneral() : null}
+          {activeTab === 'sources' ? renderSources() : null}
+          {activeTab === 'playback' ? renderPlayback() : null}
+          {activeTab === 'subtitles' ? renderSubtitles() : null}
+          {activeTab === 'account' ? renderAccount() : null}
+          {activeTab === 'premium' ? renderPremium() : null}
+          {activeTab === 'keybinds' ? renderKeybinds() : null}
+          {activeTab === 'about' ? renderAbout() : null}
+        </SettingsGroup>
       </section>
       {renderUpdateConfirmation()}
       {renderSignOutConfirmation()}
