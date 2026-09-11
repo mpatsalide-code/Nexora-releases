@@ -9,6 +9,7 @@ import { createPlayerExitRequest } from './player/playerShellModel.js';
 import LoginPage from './pages/LoginPage.jsx';
 import HomeDashboard from './pages/HomeDashboard.jsx';
 import ProfileSelector from './components/ProfileSelector.jsx';
+import { hasProfilePassword, verifyProfilePassword } from './services/profileService.js';
 
 // The player pulls in hls.js, dashjs, and mpegts.js (over 1MB combined), so it
 // is loaded lazily and only paid for once playback actually starts.
@@ -20,6 +21,7 @@ import { getFavoriteKey, getHistoryKey, isParentalRestrictedContent, verifyParen
 import { isDevPremiumBypassEnabled, syncDevPremiumBypassToMain } from './services/isDevPremiumBypass.js';
 import { isPremiumFeatureEnabled } from './services/premiumFeatureGate.js';
 import { trackAnalytics } from './services/analyticsService.js';
+import { resolveStartupState, STARTUP_TIMEOUT_MS } from './services/startupLifecycle.js';
 
 const DEV_PREMIUM_STORAGE_KEY = 'nexora:dev-premium-bypass';
 
@@ -52,8 +54,14 @@ export default function App() {
   const [parentalError, setParentalError] = useState('');
   const [profileSelected, setProfileSelected] = useState(false);
   const [profileOverlayMode, setProfileOverlayMode] = useState('choose');
+  const [profilePrompt, setProfilePrompt] = useState(null);
+  const [profilePassword, setProfilePassword] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [profileAttempts, setProfileAttempts] = useState(0);
+  const [profileLockedUntil, setProfileLockedUntil] = useState(0);
 
-  const [contentReady, setContentReady] = useState(false);
+  const [startupRecovery, setStartupRecovery] = useState(false);
+  const [catalogUsableScope, setCatalogUsableScope] = useState('');
   const appReady = !authLoading && !userData.loading;
   const premiumFeaturesEnabled = isPremiumFeatureEnabled(
     userData.settings || {},
@@ -66,21 +74,51 @@ export default function App() {
   const catalogHasItems = (userData.playlists || []).some(
     (playlist) => (playlist.items?.length || 0) > 0,
   );
-  // The catalog isn't really "ready" at appReady — the dashboard still groups it
-  // in a worker and LibrarySection then renders the rows. For a logged-in user
-  // with content, wait for the content-ready signal (fired only once real rows
-  // have painted) so we never reveal a skeleton/still-loading dashboard.
-  const loadingScreenReady = appReady && (!user || !catalogHasItems || contentReady);
+  const activeProfileId = userData.settings?.activeProfileId || 'default';
+  const activeCatalogScope = `${user?.id || 'anonymous'}:${activeProfileId}`;
+  const markCatalogUsable = useCallback(({ accountId, profileId } = {}) => {
+    if (accountId !== (user?.id || 'anonymous') || profileId !== activeProfileId) return;
+    setCatalogUsableScope(activeCatalogScope);
+    if (import.meta.env.DEV) console.info('CATALOG_USABLE', { account: true, profile: true, source: true });
+  }, [activeCatalogScope, activeProfileId, user?.id]);
+  // Hydrated account data is the critical readiness boundary. Section workers
+  // and optional category enrichment can settle after the shell is usable.
+  // Waiting for a section's paint event made the startup overlay hang when a
+  // section was not mounted or its event was lost.
+  const startupState = resolveStartupState({
+    authLoading,
+    dataLoading: userData.loading,
+    hasUser: Boolean(user),
+    hasCatalogItems: catalogHasItems,
+    hasUsableSurface: catalogUsableScope === activeCatalogScope,
+    recovery: startupRecovery,
+  });
+  const loadingScreenReady = startupState.catalogUsable;
   const profiles = Array.isArray(userData.settings?.profiles) ? userData.settings.profiles : [];
   const profileGate = Boolean(user && appReady && profiles.length > 1 && !profileSelected);
-  const activateProfile = useCallback((profileId) => {
+  const activateProfile = useCallback(async (profileId) => {
     if (!profileId || profileSelected) return;
+    const target = profiles.find((profile) => profile.profileId === profileId);
+    if (hasProfilePassword(target || {})) { setProfilePrompt(target); setProfilePassword(''); setProfileError(''); return; }
     userData.updateSettings({ activeProfileId: profileId });
     setActiveMedia(null);
     setActiveView('home');
     setPlayerExitRequest(null);
     setProfileSelected(true);
-  }, [profileSelected, userData.updateSettings]);
+  }, [profileSelected, profiles, userData.updateSettings]);
+  const submitProfilePassword = useCallback(async (event) => {
+    event?.preventDefault();
+    if (!profilePrompt || Date.now() < profileLockedUntil) return;
+    const valid = await verifyProfilePassword(profilePrompt, profilePassword);
+    if (!valid) {
+      const attempts = profileAttempts + 1; setProfileAttempts(attempts); setProfilePassword('');
+      if (attempts >= 5) { setProfileLockedUntil(Date.now() + 10000); setProfileError('Too many attempts. Try again in 10 seconds.'); setProfileAttempts(0); }
+      else setProfileError('Incorrect password.');
+      return;
+    }
+    const id = profilePrompt.profileId; setProfilePrompt(null); setProfileAttempts(0); setProfileError('');
+    userData.updateSettings({ activeProfileId: id }); setActiveMedia(null); setActiveView('home'); setPlayerExitRequest(null); setProfileSelected(true);
+  }, [profilePrompt, profilePassword, profileAttempts, profileLockedUntil, userData.updateSettings]);
   useEffect(() => { if (!user) { setProfileSelected(false); setProfileOverlayMode('choose'); } else if (profiles.length <= 1) setProfileSelected(true); }, [user, profiles.length]);
   useEffect(() => {
     if (user) return;
@@ -90,8 +128,10 @@ export default function App() {
     setActiveView('home');
     setDashboardSection('home');
     setPlayerExitRequest(null);
-    setContentReady(false);
   }, [user]);
+  useEffect(() => {
+    setCatalogUsableScope('');
+  }, [activeCatalogScope]);
   useEffect(() => {
     const stopForProfile = () => { setActiveMedia(null); setActiveView('home'); setPlayerExitRequest(null); };
     window.addEventListener('nexora-profile-switch', stopForProfile);
@@ -99,35 +139,38 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (!user?.id) return;
-    void trackAnalytics('app_launch', {}, { userId: user.id, appVersion: import.meta.env.VITE_APP_VERSION || '0.1.20-beta.5-manual.5' });
+    void trackAnalytics('app_launch', {}, { userId: user.id, appVersion: import.meta.env.VITE_APP_VERSION || '0.1.20-beta.5-manual.6' });
   }, [user?.id]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    if (window.__nexoraContentReady) {
-      setContentReady(true);
-      return undefined;
-    }
-    const onReady = () => setContentReady(true);
-    window.addEventListener('nexora-content-ready', onReady);
-    return () => window.removeEventListener('nexora-content-ready', onReady);
-  }, []);
 
   // Show the branded loading screen only if the catalog isn't fully ready when
   // the intro video ends. If it finished during the intro, skip it entirely.
   useEffect(() => {
     if (introDone && !loadingScreenReady) setShowLoadingScreen(true);
+    if (loadingScreenReady) setStartupRecovery(false);
   }, [introDone, loadingScreenReady]);
 
   // Failsafe only — long enough that it never pre-empts a normal (~15s) catalog
   // render, but bounded so a rendering error can't hang the loader forever.
   useEffect(() => {
     if (!showLoadingScreen || loadingScreenReady) return undefined;
-    const timer = window.setTimeout(() => setContentReady(true), 30000);
+    const timer = window.setTimeout(() => {
+      console.warn('CATEGORY_INDEX_TIMEOUT', { recovery: true });
+      setStartupRecovery(true);
+    }, STARTUP_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
   }, [showLoadingScreen, loadingScreenReady]);
 
   const dismissLoadingScreen = useCallback(() => setShowLoadingScreen(false), []);
+  const retryStartup = useCallback(() => {
+    // Reconstruct all transient startup state from the real app lifecycle.
+    // Reloading is preferable to retrying a stale promise or generation.
+    window.location.reload();
+  }, []);
+  const continueWithAvailableData = useCallback(() => {
+    if (!startupState.catalogUsable) return;
+    setShowLoadingScreen(false);
+    setStartupRecovery(false);
+  }, [startupState.catalogUsable]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -192,7 +235,7 @@ export default function App() {
     }
     setActiveMedia(preparePlayableMedia(item));
     setActiveView('player');
-    void trackAnalytics('playback_started', { content_type: item?.type === 'live' ? 'live' : item?.type === 'series' ? 'series' : 'movie' }, { userId: user?.id, appVersion: import.meta.env.VITE_APP_VERSION || '0.1.20-beta.5-manual.5' });
+    void trackAnalytics('playback_started', { content_type: item?.type === 'live' ? 'live' : item?.type === 'series' ? 'series' : 'movie' }, { userId: user?.id, appVersion: import.meta.env.VITE_APP_VERSION || '0.1.20-beta.5-manual.6' });
   }, [preparePlayableMedia, user?.id]);
 
   const openPlayer = useCallback((item) => {
@@ -283,6 +326,7 @@ export default function App() {
       ) : null}
 
       {appReady && user && profileGate ? <ProfileSelector profiles={profiles} activeProfileId={userData.settings?.activeProfileId} mode={profileOverlayMode} onSelect={activateProfile} onManage={() => setProfileOverlayMode('manage')} onClose={() => setProfileOverlayMode('choose')} onChangeProfiles={(nextProfiles) => userData.updateSettings({ profiles: nextProfiles })} /> : null}
+      {profilePrompt ? <motion.div className="parental-gate-backdrop" {...PLAYER_OVERLAY_TRANSITION}><form className="parental-gate-modal" onSubmit={submitProfilePassword}><span className="eyebrow">Protected profile</span><h2>Enter profile password</h2><p>Unlock {profilePrompt.displayName || 'this profile'} to continue.</p><input autoFocus type="password" value={profilePassword} onChange={(event) => setProfilePassword(event.target.value)} placeholder="Password" />{profileError ? <small className="parental-gate-error">{profileError}</small> : null}<div><button type="submit" className="primary-button" disabled={Date.now() < profileLockedUntil}>Unlock</button><button type="button" className="ghost-button" onClick={() => { setProfilePrompt(null); setProfilePassword(''); setProfileError(''); }}>Cancel</button></div></form></motion.div> : null}
       {appReady && user && !profileGate ? (
         <div className="app-ready-shell">
           <div
@@ -302,6 +346,7 @@ export default function App() {
               nowPlaying={activeMedia && activeView !== 'player' ? { title: activeMedia.seriesTitle || activeMedia.title || 'Now playing', presentation: document.pictureInPictureElement ? 'Picture-in-Picture' : 'Playing' } : null}
               onResumePlayer={() => setActiveView('player')}
               onCatalogGenerationReady={handleCatalogGenerationReady}
+              onCatalogUsable={markCatalogUsable}
               onOpenProfileChooser={() => { setProfileOverlayMode('choose'); setProfileSelected(false); }}
               onOpenProfileManager={() => { setProfileOverlayMode('manage'); setProfileSelected(false); }}
               onSignOut={() => { setProfileSelected(false); void signOut?.(); }}
@@ -385,6 +430,10 @@ export default function App() {
           progress={userData.loadProgress}
           ready={loadingScreenReady}
           onHidden={dismissLoadingScreen}
+          recovery={startupState.showRecovery}
+          canContinue={startupState.catalogUsable}
+          onRetry={retryStartup}
+          onContinue={continueWithAvailableData}
         />
       ) : null}
 

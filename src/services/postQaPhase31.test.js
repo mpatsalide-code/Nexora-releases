@@ -8,6 +8,7 @@ const loginPath = new URL('../pages/LoginPage.jsx', import.meta.url);
 const dashboardPath = new URL('../pages/HomeDashboard.jsx', import.meta.url);
 const premiumPath = new URL('../components/PremiumUpgradeModal.jsx', import.meta.url);
 const sidebarPath = new URL('../components/DashboardSidebar.jsx', import.meta.url);
+const appPath = new URL('../App.jsx', import.meta.url);
 
 test('sidebar wordmark keeps the supplied asset inside its aspect-ratio wrapper', async () => {
   const css = await readFile(cssPath, 'utf8');
@@ -39,6 +40,25 @@ test('all Player fullscreen entry points use the guarded lifecycle handler', asy
   assert.match(playerSource, /NEXORA_FULLSCREEN_CHANGED/);
   assert.match(playerSource, /getPlayerKeybindAction/);
   assert.match(playerSource, /action\.command === 'toggleFullscreen'[\s\S]*?(toggleFullscreen\(\)|toggleFullscreenRef\.current\(\))/);
+});
+
+test('Player initializes AirPlay state before Stats captures its presentation dependency', async () => {
+  const playerSource = await readFile(playerPath, 'utf8');
+  const airplayDeclaration = playerSource.indexOf('const airplayActive = Boolean(airplayStatus?.active);');
+  const statsEffect = playerSource.indexOf('const sample = () => setPlaybackStats');
+  assert.ok(airplayDeclaration >= 0, 'AirPlay state declaration must exist');
+  assert.ok(statsEffect >= 0, 'Stats sampling effect must exist');
+  assert.ok(airplayDeclaration < statsEffect, 'Stats must not reference airplayActive before initialization');
+});
+
+test('PiP navigation reveals the selected dashboard route without destroying playback state', async () => {
+  const appSource = await readFile(appPath, 'utf8');
+  const exitHandler = appSource.indexOf('const requestPlayerExit = useCallback');
+  const routeReveal = appSource.indexOf("setActiveView('home');", exitHandler);
+  const pipBranch = appSource.indexOf('document.pictureInPictureElement', exitHandler);
+  assert.ok(exitHandler >= 0 && routeReveal >= 0 && pipBranch >= 0);
+  assert.ok(routeReveal < pipBranch, 'route must change before PiP detection/cleanup');
+  assert.match(appSource, /className=\{`player-route-layer\$\{activeView === 'player' \? '' : ' is-pip-background'\}/);
 });
 
 test('Premium-only Search and Watchlist entry points stay visible but route through the shared gate', async () => {

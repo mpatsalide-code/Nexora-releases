@@ -20,5 +20,22 @@ export async function getFreshSupabaseAccessToken(client) {
     currentSession = refreshed.session;
   }
 
+  // A persisted session can outlive server-side revocation or token rotation.
+  // Validate the exact bearer that will be sent to sensitive backends and
+  // recover once through Supabase's normal refresh flow when it is rejected.
+  if (typeof client.auth.getUser === 'function') {
+    const { data: userData, error: userError } = await client.auth.getUser(currentSession.access_token);
+    if (userError || !userData?.user?.id) {
+      const { data: refreshed, error: refreshError } = await client.auth.refreshSession();
+      if (refreshError) throw refreshError;
+      currentSession = refreshed.session;
+      if (!currentSession?.access_token) return null;
+      const { data: refreshedUser, error: refreshedUserError } = await client.auth.getUser(currentSession.access_token);
+      if (refreshedUserError || !refreshedUser?.user?.id) {
+        throw refreshedUserError || new Error('Supabase session validation failed.');
+      }
+    }
+  }
+
   return currentSession?.access_token || null;
 }

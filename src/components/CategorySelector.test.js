@@ -8,10 +8,10 @@ const categories = Array.from({ length: 100 }, (_, index) => ({
   count: index + 1,
 }));
 
-test('bounds the default category selector window while retaining the complete metadata set', () => {
+test('exposes every category without requiring a search', () => {
   const result = filterCategoryOptions(categories);
   assert.equal(result.total, 100);
-  assert.equal(result.options.length, 40);
+  assert.equal(result.options.length, 100);
   assert.equal(result.matchingTotal, 100);
 });
 

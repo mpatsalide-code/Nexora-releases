@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, X } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 // Stable reference for empty collections. A fresh `[]` literal on every render
@@ -70,6 +70,8 @@ import { extractXtreamCredentialsFromUrl } from '../services/xtreamService.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
 import { createCatalogQueryCoordinator } from '../services/catalogQueryReliability.js';
 import { scheduleDownload } from '../services/downloadManager.js';
+import { formatDownloadBytes, resolveDownloadEstimate, normalizeStorageBytes } from '../services/downloadSizing.js';
+import { getDownloadSourceId, getDownloadStreamUrl } from './downloadSourceModel.js';
 import { observeProviderOperation } from '../services/providerHealth.js';
 import { invalidateCatalogSearchIndex } from '../hooks/useCatalogSearch.js';
 import { clearCatalogSearchTextCache } from '../services/catalogSearchTextCache.js';
@@ -82,6 +84,10 @@ import {
 
 const DOWNLOADS_DESKTOP_REQUIRED_MESSAGE = 'Run Nexora in Electron to save this item for offline playback.';
 const NO_DOWNLOAD_SOURCE_MESSAGE = 'This item does not expose a downloadable movie or episode stream.';
+
+function getDownloadEstimate(media) {
+  return resolveDownloadEstimate(media);
+}
 
 function getUniquePlaylistItems(playlists = []) {
   const itemLists = playlists
@@ -133,10 +139,6 @@ function liveIdentitiesMatch(clicked, final) {
   if (clicked.streamId && final.streamId && clicked.streamId === final.streamId) return true;
   if (clicked.tvgId && final.tvgId && clicked.tvgId === final.tvgId) return true;
   return false;
-}
-
-function getDownloadStreamUrl(item) {
-  return String(item?.streamUrl || item?.url || item?.metadata?.streamUrl || '').trim();
 }
 
 function getDownloadHeaders(item) {
@@ -200,6 +202,7 @@ function HomeDashboard({
   onOpenProfileChooser,
   onOpenProfileManager,
   onSignOut,
+  onCatalogUsable,
 }) {
   const [selectedMovie, setSelectedMovie] = useState(null);
   const [selectedSeries, setSelectedSeries] = useState(null);
@@ -314,6 +317,15 @@ function HomeDashboard({
           const categories = await window.nexora.catalog.getCategories?.({ ...identity, type }) || [];
           const result = await window.nexora.catalog.getItems({ ...identity, type, offset: 0, limit: 200, sort: 'title', withMeta: true });
           if (cancelled) return;
+          // A settled bounded CatalogStore query is the durable readiness
+          // signal for Xtream sources. Renderer playlist items intentionally
+          // remain empty, so startup must not use them as the readiness test.
+          onCatalogUsable?.({
+            accountId: identity.accountId,
+            profileId: identity.profileId,
+            sourceId: identity.playlistId,
+            generation: manifest?.updatedAt || result?.generation || null,
+          });
           const page = Array.isArray(result) ? result : result?.items;
           if (Array.isArray(page)) {
             setCatalogPages((current) => ({ ...current, [type]: page }));
@@ -344,7 +356,7 @@ function HomeDashboard({
       }
     });
     return () => { cancelled = true; };
-  }, [playlists, settings?.activeProfileId, user?.id]);
+  }, [onCatalogUsable, playlists, settings?.activeProfileId, user?.id]);
 
   const loadMoreCatalog = useCallback(async (type) => {
     const request = catalogRequestRef.current.get(type);
@@ -491,15 +503,15 @@ function HomeDashboard({
   const seriesTotal = catalogTotals.series || seriesShows.length;
   const isCatalogLoading = false;
   const [catalogError] = useState('');
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(0);
 
-  const showToast = useCallback((message) => {
+  const showToast = useCallback((message, tone = 'info') => {
     const text = String(message || '').trim();
     if (!text) return;
-    setToast(text);
+    setToast({ text, tone });
     window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(''), 4200);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
   }, []);
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
@@ -608,7 +620,13 @@ function HomeDashboard({
     .map((entry) => getHistoryKey(entry).match(/^series:([^:]+)/)?.[1]).filter(Boolean)), [history]);
   const desiredSeriesProviderIds = useMemo(() => new Set((history || [])
     .filter((entry) => ['series', 'episode'].includes(getHistoryMediaType(entry)) && isUnfinishedProgress(entry))
-    .map((entry) => entry.metadata?.providerSeriesId || entry.metadata?.xtreamSeriesId || entry.metadata?.xtreamId)
+    .map((entry) => {
+      const explicit = entry.metadata?.providerSeriesId || entry.metadata?.xtreamSeriesId;
+      if (explicit) return explicit;
+      // Older normalized Xtream history encoded the parent Series id in the
+      // stable history key but did not retain providerSeriesId in metadata.
+      return getHistoryKey(entry).match(/^series:xtream-(.+)-episode-/)?.[1] || '';
+    })
     .map((value) => String(value || '').trim())
     .filter(Boolean)), [history]);
   const movieByHistoryKey = useMemo(() => {
@@ -911,9 +929,36 @@ function HomeDashboard({
     }
 
     try {
+      const existingDownload = downloads.find((download) => download.mediaId === media.id);
+      const localEstimate = getDownloadEstimate(media) || Number(existingDownload?.fileSize || existingDownload?.totalBytes || 0) || 0;
+      const estimate = await window.nexora.estimateDownload?.({ url: downloadUrl, headers: getDownloadHeaders(media) });
+      const estimatedBytes = resolveDownloadEstimate(media, existingDownload, estimate?.contentBytes, estimate?.manifestBytes) || localEstimate;
+      // Size and free space come from different sources. Do not let an
+      // estimate response without freeBytes erase the live filesystem value.
+      const storage = await window.nexora.getDownloadStorageInfo?.();
+      const availableBytes = normalizeStorageBytes(storage?.freeBytes, storage?.totalBytes) || 0;
+      const hasKnownShortfall = estimatedBytes > 0 && availableBytes > 0 && availableBytes < estimatedBytes;
+      const confirmation = await window.nexora.confirmDialog?.({
+        title: 'Download for offline playback?',
+        message: hasKnownShortfall
+          ? `Media size: ${formatDownloadBytes(estimatedBytes)}. Free space: ${formatDownloadBytes(availableBytes)}. Free ${formatDownloadBytes(estimatedBytes - availableBytes)} before downloading.`
+          : `Media size: ${formatDownloadBytes(estimatedBytes)}. Free space: ${formatDownloadBytes(availableBytes)}.`,
+        confirmLabel: hasKnownShortfall ? 'Cancel' : 'Download',
+        cancelLabel: hasKnownShortfall ? 'Close' : 'Cancel',
+        type: hasKnownShortfall ? 'warning' : 'info',
+      });
+      if (hasKnownShortfall || !confirmation?.confirmed) return;
+      const downloadLabel = media.type === 'series'
+        ? `${media.seriesTitle || 'Series'} S${String(media.seasonNumber || 1).padStart(2, '0')}E${String(media.episodeNumber || 1).padStart(2, '0')}`
+        : getDownloadTitle(media);
+      showToast(`Downloading ${downloadLabel}`);
       const result = await scheduleDownload({
         mediaId: media.id,
+        downloadId: `${user?.id || 'account'}-${settings?.activeProfileId || 'default'}-${media.id}`,
+        accountId: user?.id || '',
         ownerId: user?.id || '',
+        profileId: settings?.activeProfileId || 'default',
+        sourceId: getDownloadSourceId(media),
         url: downloadUrl,
         title: getDownloadTitle(media),
         type: media.type === 'series' ? 'episode' : 'movie',
@@ -940,14 +985,15 @@ function HomeDashboard({
 
       if (result?.ok && result.downloadRecord) {
         addDownloadRecord(result.downloadRecord);
+        showToast(`${downloadLabel} is ready offline`, 'success');
         return;
       }
 
-      showToast(result?.error || "Download failed");
+      showToast(result?.duplicate ? 'Already downloading' : (result?.error || "Download failed"), 'danger');
     } catch (error) {
-      showToast(error?.message || "Download failed");
+      showToast(error?.message || "Download failed", 'danger');
     }
-  }, [addDownloadRecord, getPlayableContext, openPremiumUpgrade, settings, showToast]);
+  }, [addDownloadRecord, downloads, getPlayableContext, openPremiumUpgrade, settings, showToast, user?.id]);
 
   const toggleGroupedFavorite = useCallback((item) => {
     if (!premiumEnabled) {
@@ -1147,11 +1193,12 @@ function HomeDashboard({
     return () => window.clearInterval(intervalId);
   }, []);
 
+  const ToastIcon = toast?.tone === 'success' ? CheckCircle2 : toast?.tone === 'danger' ? AlertTriangle : Download;
   const toastElement = toast ? (
     <div className="app-toast" role="status">
-      <AlertTriangle size={16} />
-      <span>{toast}</span>
-      <button type="button" onClick={() => setToast('')} aria-label="Dismiss">
+      <ToastIcon size={16} />
+      <span>{toast.text}</span>
+      <button type="button" onClick={() => setToast(null)} aria-label="Dismiss">
         <X size={14} />
       </button>
     </div>
@@ -1196,6 +1243,8 @@ function HomeDashboard({
               series={seriesShows}
               live={liveItems}
               continueItems={continueWatchingItems}
+              favorites={favoriteItems}
+              downloads={downloads}
               onPlay={playMedia}
               onSelectMovie={handleSelectMovie}
               onSelectSeries={handleSelectSeries}
@@ -1203,6 +1252,7 @@ function HomeDashboard({
               onOpenAccount={openAccountSettings}
               onOpenPremium={openPremiumUpgrade}
               onToggleFavorite={toggleGroupedFavorite}
+              onDownload={requestDownload}
               onRemoveContinue={removeHistoryEntry}
               isFavorite={isGroupedFavorite}
               onViewSection={handleSelectSection}
@@ -1274,7 +1324,7 @@ function HomeDashboard({
               onSelectMovie={handleSelectMovie}
               onSelectSeries={handleSelectSeries}
               onToggleFavorite={toggleGroupedFavorite}
-              onBrowse={() => handleSelectSection('movie')}
+              onBrowse={(section) => handleSelectSection(section)}
             />
           ) : currentSection === 'downloads' ? (
             <DownloadsSection
@@ -1333,6 +1383,7 @@ function HomeDashboard({
             onSelectLanguage={rememberMovieLanguage}
             isFavorite={isGroupedFavorite(selectedMovie)}
             onToggleFavorite={toggleGroupedFavorite}
+            onDownloadMovie={requestDownload}
           />
         ) : null}
 

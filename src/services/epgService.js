@@ -28,6 +28,7 @@ export function normalizeEpgProgramme(programme) {
   return {
     title: String(programme.title || '').trim(),
     description: String(programme.description || programme.desc || '').trim(),
+    category: String(programme.category || programme.genre || '').trim(),
     start: normalizeEpgTimestamp(programme.start, programme.startTimestamp ?? programme.start_timestamp),
     stop: normalizeEpgTimestamp(programme.stop || programme.end, programme.stopTimestamp ?? programme.stop_timestamp ?? programme.end_timestamp),
   };
@@ -90,4 +91,49 @@ export function readFreshEpgCacheEntry(cache, key, now = Date.now(), ttlMs = 5 *
   const entry = cache?.get?.(key);
   if (!entry || now - entry.createdAt >= ttlMs) return null;
   return entry.items;
+}
+
+export function getEpgSchedule(programmes = [], now = Date.now()) {
+  const normalized = programmes.map(normalizeEpgProgramme).filter((p) => p?.title).sort((a, b) => (a.start || 0) - (b.start || 0));
+  const currentIndex = normalized.findIndex((p) => Number.isFinite(p.start) && Number.isFinite(p.stop) && p.start <= now && now < p.stop);
+  return {
+    now: currentIndex >= 0 ? normalized[currentIndex] : null,
+    next: currentIndex >= 0 ? normalized.slice(currentIndex + 1).find((p) => !Number.isFinite(p.start) || p.start >= normalized[currentIndex].stop) || null : null,
+    later: normalized.slice(currentIndex >= 0 ? currentIndex + 1 : 0).filter((p) => !Number.isFinite(p.start) || p.start > now).slice(currentIndex >= 0 ? 1 : 0),
+    programmes: normalized,
+  };
+}
+
+export function getStartingSoon(programmes = [], now = Date.now(), windowMs = 30 * 60 * 1000) {
+  return programmes.map(normalizeEpgProgramme).filter((p) => p?.title && Number.isFinite(p.start) && p.start >= now && p.start <= now + windowMs).sort((a, b) => a.start - b.start);
+}
+
+export function searchEpgProgrammes(programmes = [], query = '') {
+  const term = String(query || '').trim().toLowerCase();
+  if (!term) return [];
+  return programmes.map((raw) => ({
+    ...normalizeEpgProgramme(raw),
+    channel: raw?.channel,
+    channelItem: raw?.channelItem,
+  })).filter((p) => p?.title && [p.title, p.description, p.category].some((v) => String(v || '').toLowerCase().includes(term)));
+}
+
+export function normalizeEpgChannelName(value) {
+  return String(value || '').toLowerCase().replace(/\b(?:hd|fhd|uhd|4k)\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+export function matchEpgChannel(channel, epgChannels = []) {
+  const id = String(channel?.metadata?.epgChannelId || channel?.metadata?.tvgId || '').trim();
+  if (id) { const exact = epgChannels.find((item) => String(item.id || item.tvgId || '').trim() === id); if (exact) return { channel: exact, confidence: 'EXACT' }; }
+  const name = normalizeEpgChannelName(channel?.title || channel?.name);
+  const exactName = epgChannels.find((item) => normalizeEpgChannelName(item.name || item.title) === name);
+  return exactName ? { channel: exactName, confidence: 'NORMALIZED_EXACT' } : null;
+}
+
+export function getAvailableEpgDays(programmes = [], now = Date.now()) {
+  const days = new Map();
+  programmes.map(normalizeEpgProgramme).filter((p) => p?.title && Number.isFinite(p.start)).forEach((p) => {
+    const d = new Date(p.start); d.setHours(0, 0, 0, 0); days.set(d.getTime(), d.getTime());
+  });
+  return [...days.keys()].sort((a, b) => a - b).map((start) => ({ start, label: start === new Date(now).setHours(0, 0, 0, 0) ? 'Today' : new Date(start).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) }));
 }

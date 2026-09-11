@@ -1,4 +1,4 @@
-export const PLAYER_CONTROLS_HIDE_DELAY_MS = 5000;
+export const PLAYER_CONTROLS_HIDE_DELAY_MS = 10000;
 
 export function shouldAutoHidePlayerChrome({
   playing = false,

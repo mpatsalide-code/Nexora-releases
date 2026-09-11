@@ -3,7 +3,7 @@ import react from 'eslint-plugin-react';
 
 export default [
   {
-    ignores: ['.angular/**', 'build/**', 'dist/**', 'node_modules/**', 'release/**', 'scripts/**'],
+    ignores: ['.angular/**', 'build/**', 'dist/**', 'node_modules/**', 'release/**', 'scripts/**', 'NEXORA_PLAYER_DEVELOPER_HANDOFF/**'],
   },
   js.configs.recommended,
   {

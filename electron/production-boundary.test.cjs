@@ -13,16 +13,11 @@ test('production Electron entry points do not depend on libmpv experiments', () 
   assert.doesNotMatch(preloadSource, /Libmpv|libmpv-prototype|libmpv-overlay/);
 });
 
-test('Electron Builder uses an explicit production runtime allowlist', () => {
+test('Electron Builder includes the complete production Electron runtime set', () => {
   const files = packageJson.build?.files || [];
   for (const required of [
     'dist/**/*',
-    'electron/main.cjs',
-    'electron/preload.cjs',
-    'electron/playback-manager.cjs',
-    'electron/transcode-manager.cjs',
-    'electron/downloadEncryption.cjs',
-    'electron/download-key-store.cjs',
+    'electron/**/*.cjs',
     'backend/proxy/proxy-server.cjs',
   ]) {
     assert.equal(files.includes(required), true, `missing allowlisted runtime file: ${required}`);

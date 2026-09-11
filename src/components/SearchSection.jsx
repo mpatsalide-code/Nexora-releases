@@ -6,6 +6,7 @@ import { getCachedAssetUrl, isAssetUrlFailed, markAssetUrlFailed, proxifyAssetUr
 import { getCachedCatalogSearchText, setCachedCatalogSearchText } from '../services/catalogSearchTextCache.js';
 import { getCleanMediaTitle, getCleanSeriesTitle } from '../services/seriesService.js';
 import AnimatedSearchField from './AnimatedSearchField.jsx';
+import { searchEpgProgrammes } from '../services/epgService.js';
 
 const RECENT_LIMIT = 8;
 const RESULT_LIMIT = 4;
@@ -186,13 +187,16 @@ function collectGroups(items, normalizedQuery, resultIndexes, workerAvailable) {
   }
 }
 
-function SearchSection({ userId, items, onPlay, onSelectMovie, onSelectSeries, isCatalogLoading = false }) {
-  const storageKey = `nexora:recent-searches:${userId || 'local'}`;
+function SearchSection({ userId, profileId = 'default', items, onPlay, onSelectMovie, onSelectSeries, isCatalogLoading = false, onCatalogSearch }) {
+  const storageKey = `nexora:recent-searches:account:${userId || 'local'}:profile:${profileId}`;
   const [query, setQuery] = useState('');
   const [recentSearches, setRecentSearches] = useState(() => readRecentSearches(storageKey));
   const deferredQuery = useDebounce(query, 220);
   const normalizedQuery = deferredQuery.trim().toLowerCase();
   const inputRef = useRef(null);
+  const [remoteResult, setRemoteResult] = useState(null);
+  const [remoteError, setRemoteError] = useState('');
+  const remoteRequestRef = useRef(0);
   const {
     resultIndexes,
     isIndexing,
@@ -200,6 +204,17 @@ function SearchSection({ userId, items, onPlay, onSelectMovie, onSelectSeries, i
     workerAvailable,
     searchError,
   } = useCatalogSearch(items, normalizedQuery, createSearchDocument);
+
+  useEffect(() => {
+    if (!onCatalogSearch || !normalizedQuery) { setRemoteResult(null); setRemoteError(''); return undefined; }
+    const requestId = ++remoteRequestRef.current;
+    setRemoteResult(null);
+    setRemoteError('');
+    onCatalogSearch(normalizedQuery)
+      .then((result) => { if (requestId === remoteRequestRef.current) setRemoteResult(result || { items: [], total: 0 }); })
+      .catch(() => { if (requestId === remoteRequestRef.current) setRemoteError('Catalog search failed. Please try again.'); });
+    return () => { remoteRequestRef.current += 1; };
+  }, [normalizedQuery, onCatalogSearch]);
 
   useEffect(() => {
     setRecentSearches(readRecentSearches(storageKey));
@@ -239,13 +254,19 @@ function SearchSection({ userId, items, onPlay, onSelectMovie, onSelectSeries, i
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, [commitSearch]);
 
-  const { groups, error: processingError } = useMemo(
+  const localSearch = useMemo(
     () => collectGroups(items, normalizedQuery, resultIndexes, workerAvailable),
     [items, normalizedQuery, resultIndexes, workerAvailable],
   );
-  const resultCount = groups.live.length + groups.movie.length + groups.series.length;
+  const groups = useMemo(() => {
+    if (!remoteResult) return localSearch.groups;
+    return remoteResult.items.reduce((next, item) => { if (next[item.type] && next[item.type].length < RESULT_LIMIT) next[item.type].push(item); return next; }, { live: [], movie: [], series: [] });
+  }, [localSearch.groups, remoteResult]);
+  const processingError = remoteError || localSearch.error;
+  const programmeResults = useMemo(() => searchEpgProgrammes(items.flatMap((item) => (item.type === 'live' ? (item.metadata?.epgProgrammes || []).map((programme) => ({ ...programme, channel: item.title, channelItem: item })) : [])), normalizedQuery), [items, normalizedQuery]);
+  const resultCount = groups.live.length + groups.movie.length + groups.series.length + programmeResults.length;
   const isSettling = query.trim() !== deferredQuery.trim();
-  const isBusy = Boolean(query.trim()) && (isSettling || isIndexing || isSearching);
+  const isBusy = Boolean(query.trim()) && (isSettling || (onCatalogSearch ? !remoteResult && !remoteError : isIndexing || isSearching));
   const hasQuery = Boolean(query.trim());
 
   const openResult = useCallback((item) => {
@@ -317,6 +338,7 @@ function SearchSection({ userId, items, onPlay, onSelectMovie, onSelectSeries, i
           <ResultGroup title="Live TV" items={groups.live} onOpen={openResult} />
           <ResultGroup title="Movies" items={groups.movie} onOpen={openResult} />
           <ResultGroup title="Series" items={groups.series} onOpen={openResult} />
+          {programmeResults.length ? <section className="search-result-group is-programmes"><h2>Programmes</h2><div className="search-result-grid">{programmeResults.slice(0, RESULT_LIMIT).map((programme) => <button type="button" className="search-result-card" key={`${programme.channel}-${programme.title}-${programme.start}`} onClick={() => { if (programme.start <= Date.now()) onPlay({ ...programme.channelItem, _liveSelectionSource: 'programme-search' }); }}><span className="search-result-copy"><strong>{programme.title}</strong><small>{programme.channel}</small></span></button>)}</div></section> : null}
         </div>
       ) : null}
     </section>

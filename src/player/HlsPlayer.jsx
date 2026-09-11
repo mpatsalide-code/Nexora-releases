@@ -28,6 +28,7 @@ import { usePlayerControls } from '../hooks/usePlayerControls.js';
 import {
   classifyPlaybackHealth,
   getEpisodeProgressPercent,
+  getEpisodeSeasonNumber,
   getImmediateControlFeedback,
   getMediaDuration,
   getPlayerControlAvailability,
@@ -73,6 +74,7 @@ import { fetchXtreamSeriesEpisodes } from '../services/xtreamService.js';
 import { getHistoryKey, hasActiveNexoraPlusPackage } from '../services/userDataService.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
 import { scheduleDownload } from '../services/downloadManager.js';
+import { getDownloadSourceId } from '../pages/downloadSourceModel.js';
 import { chooseSubtitleTrack } from '../services/subtitlePreferences.js';
 import { buildPlaybackStats } from '../services/statsForNerds.js';
 import { observeProviderOperation, PLAYBACK_HEALTH_EVENTS, recordPlaybackHealthEvent } from '../services/providerHealth.js';
@@ -81,6 +83,7 @@ import { PlayerStateCard } from './PlayerShellState.jsx';
 import { runPlayerExitContract, waitForCleanupAcknowledgement } from './playerExitContract.js';
 import { getPlayerRecoveryModel } from './playerShellModel.js';
 import { consumeStartupRecovery, createStartupRecoveryState, shouldRecoverVODStartup } from './startupRecovery.js';
+import { episodesRepresentSameItem, getSeriesHydrationTarget } from './seriesNavigationContext.js';
 
 const STREAM_PROBE_CACHE_LIMIT = 80;
 const UI_LONG_TASK_REPORT_INTERVAL_MS = 15000;
@@ -165,7 +168,7 @@ function formatDurationLong(seconds) {
 
 function episodeSort(a, b) {
   return (
-    (a.seasonNumber || 1) - (b.seasonNumber || 1) ||
+    getEpisodeSeasonNumber(a) - getEpisodeSeasonNumber(b) ||
     (a.episodeNumber || 1) - (b.episodeNumber || 1) ||
     a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })
   );
@@ -536,6 +539,11 @@ function buildSeriesVersionFetchTarget(series, version) {
   };
 }
 
+// Continue Watching stores the selected episode, not the bounded Series
+// object that the Series details page already has.  Turn that episode record
+// into the smallest safe Xtream Series target before hydration.  In
+// particular, an episode's xtreamId is its episode id; the parent id is the
+// providerSeriesId.
 function canFetchSeriesVersion(series, version) {
   const source = version?.metadata?.xtreamType === 'series' ? version : series;
   return source?.metadata?.xtreamType === 'series';
@@ -574,6 +582,16 @@ function getStreamHeaders(media) {
   return Object.fromEntries(
     Object.entries(headers).filter(([, headerValue]) => typeof headerValue === 'string' && headerValue.trim()),
   );
+}
+
+function formatDownloadBytes(value) {
+  const bytes = Number(value || 0);
+  if (!Number.isFinite(bytes) || bytes <= 0) return 'unavailable';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let size = bytes;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1; }
+  return `${size >= 10 || unit === 0 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
 }
 
 function getSafeMediaStreamId(media) {
@@ -687,7 +705,8 @@ function getSafePlaybackErrorMessage(value = '', details = {}, hasAlternateSourc
   if (text.includes('403') || text.includes('forbidden')) return 'This provider blocked the stream for the current account.';
   if (text.includes('401') || text.includes('unauthorized') || text.includes('ip_ban')) return 'The provider rejected this request. Check account access, IP authorization, or provider limits.';
   if (text.includes('404') || text.includes('not found')) return 'This provider listed the item, but the stream is no longer available.';
-  if (text.includes('non-video response') || contentType.includes('json') || contentType.startsWith('text/')) {
+  const isHlsBody = String(bodyPreview).trimStart().startsWith('#EXTM3U');
+  if (text.includes('non-video response') || contentType.includes('json') || (contentType.startsWith('text/') && !isHlsBody)) {
     return 'The provider returned a non-video response instead of media. Check account access, IP authorization, or provider limits.';
   }
   if (text.includes('timeout') || text.includes('network')) {
@@ -1819,6 +1838,10 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   const [advancedSupport, setAdvancedSupport] = useState(null);
   const [primaryFallbackRequested, setPrimaryFallbackRequested] = useState(false);
   const [selectedEpisodeSeason, setSelectedEpisodeSeason] = useState(null);
+  const [hydratedSeriesEpisodes, setHydratedSeriesEpisodes] = useState([]);
+  const [seriesNavigationStatus, setSeriesNavigationStatus] = useState('idle');
+  const [seriesNavigationRetry, setSeriesNavigationRetry] = useState(0);
+  const episodeRailRef = useRef(null);
   const mpvActiveRef = useRef(false);
   const mpvControlsRef = useRef({ currentTime: 0, duration: 0, paused: true, muted: false, volume: 100, fullscreen: false });
   const [mpvActive, setMpvActive] = useState(false);
@@ -1949,12 +1972,16 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   );
   const canPersistProgress = media.type === 'movie' || media.type === 'series';
   const episodeList = useMemo(
-    () => (Array.isArray(media.seriesEpisodes) ? [...media.seriesEpisodes].sort(episodeSort) : []),
-    [media.seriesEpisodes],
+    () => (Array.isArray(media.seriesEpisodes) && media.seriesEpisodes.length
+      ? [...media.seriesEpisodes]
+      : [...hydratedSeriesEpisodes]).sort(episodeSort),
+    [hydratedSeriesEpisodes, media.seriesEpisodes],
   );
-  const currentSeasonNumber = Number(
-    media.seasonNumber || media.seriesEpisodes?.find((episode) => episode.id === media.id)?.seasonNumber || 1,
-  ) || 1;
+  const currentSeasonNumber = getEpisodeSeasonNumber(
+    media.seasonNumber !== null && media.seasonNumber !== undefined
+      ? media
+      : episodeList.find((episode) => episodesRepresentSameItem(episode, media)) || media,
+  );
   const availableSeasonNumbers = useMemo(
     () => getPlayerSeasonNumbers(episodeList),
     [episodeList],
@@ -1964,21 +1991,25 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   }, [currentSeasonNumber, media.id]);
   const railSeasonNumber = selectedEpisodeSeason || currentSeasonNumber;
   const currentEpisodeIndex = useMemo(
-    () => episodeList.findIndex((episode) => episode.id === media.id),
+    () => episodeList.findIndex((episode) => episodesRepresentSameItem(episode, media)),
     [episodeList, media.id],
   );
   const currentSeasonEpisodes = useMemo(() => {
     if (!episodeList.length) return [];
-    return episodeList.filter((episode) => (episode.seasonNumber || 1) === railSeasonNumber);
+    return episodeList.filter((episode) => getEpisodeSeasonNumber(episode) === railSeasonNumber);
   }, [episodeList, railSeasonNumber]);
   const currentSeasonEpisodeIndex = useMemo(
-    () => currentSeasonEpisodes.findIndex((episode) => episode.id === media.id),
+    () => currentSeasonEpisodes.findIndex((episode) => episodesRepresentSameItem(episode, media)),
     [currentSeasonEpisodes, media.id],
   );
   const episodePanelEpisodes = useMemo(
     () => (currentSeasonEpisodes.length ? currentSeasonEpisodes : episodeList),
     [currentSeasonEpisodes, episodeList],
   );
+  useEffect(() => {
+    const current = episodeRailRef.current?.querySelector('[aria-current="true"]');
+    current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [episodePanelEpisodes.length, media.id, railSeasonNumber]);
   const nextEpisode = currentEpisodeIndex >= 0 ? episodeList[currentEpisodeIndex + 1] : null;
   const previousSeasonEpisode = currentSeasonEpisodeIndex > 0 ? currentSeasonEpisodes[currentSeasonEpisodeIndex - 1] : null;
   const nextSeasonEpisode = currentSeasonEpisodeIndex >= 0 ? currentSeasonEpisodes[currentSeasonEpisodeIndex + 1] : null;
@@ -1997,6 +2028,39 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     const selectedId = media.selectedVersionId || media.activeVersionId || media.sourceItem?.id || rememberedId;
     return providerAudioVersions.find((version) => version.id === selectedId) || providerAudioVersions[0];
   }, [audioSelections, media, providerAudioVersions]);
+  useEffect(() => {
+    let cancelled = false;
+    if (media.type !== 'series' || media.seriesEpisodes?.length) {
+      setHydratedSeriesEpisodes([]);
+      setSeriesNavigationStatus(media.type === 'series' ? 'ready' : 'idle');
+      return () => { cancelled = true; };
+    }
+    const series = getSeriesHydrationTarget(media);
+    if (!series) {
+      setSeriesNavigationStatus('error');
+      return () => { cancelled = true; };
+    }
+    const version = selectedProviderAudioVersion || series;
+    if (!canFetchSeriesVersion(series, version)) {
+      setSeriesNavigationStatus('error');
+      return () => { cancelled = true; };
+    }
+    setSeriesNavigationStatus('loading');
+    fetchXtreamSeriesEpisodes(buildSeriesVersionFetchTarget(series, version))
+      .then((episodes) => {
+        if (!cancelled) {
+          setHydratedSeriesEpisodes(Array.isArray(episodes) ? episodes : []);
+          setSeriesNavigationStatus('ready');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHydratedSeriesEpisodes([]);
+          setSeriesNavigationStatus('error');
+        }
+      });
+    return () => { cancelled = true; };
+  }, [media, selectedProviderAudioVersion, seriesNavigationRetry]);
   const hasProviderAudioVersions = providerAudioVersions.length > 0;
   const audioSelectValue = hasProviderAudioVersions && selectedProviderAudioVersion?.id
     ? `version:${selectedProviderAudioVersion.id}`
@@ -2153,10 +2217,14 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     const isMpvVisible = mpvActiveRef.current || mpvPlaybackStateRef.current === 'launching' || mpvPlaybackStateRef.current === 'playing';
     const videoEl = videoRef.current;
     const hasFrame = Boolean(videoEl?.videoWidth && videoEl?.videoHeight);
-    const shouldShow = controlsVisibleRef.current || (errorRef.current && !isMpvVisible) || (!hasFrame && !isMpvVisible);
+    const isPlaying = playbackActiveRef.current || Boolean(videoEl && !videoEl.paused) || isMpvVisible;
+    const isBuffering = Boolean(isLiveBufferingRef.current);
+    const shouldShow = controlsVisibleRef.current
+      || (errorRef.current && !isMpvVisible)
+      || (isBuffering && !isMpvVisible)
+      || (!hasFrame && !isPlaying && !isMpvVisible);
     el.classList.toggle('controls-visible', shouldShow);
     el.classList.toggle('controls-hidden', !shouldShow);
-    const isPlaying = playbackActiveRef.current || isMpvVisible;
     el.classList.toggle('is-playing', isPlaying);
     el.classList.toggle('is-paused', !isPlaying);
   }, []);
@@ -2993,6 +3061,46 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     }
   }, [media.type, streamHeaders]);
 
+	  const probeSeriesPlaybackAttempt = useCallback(async (attemptUrl, playerEngineAttempted) => {
+	    if (media.type !== 'series' || !/^https?:\/\//i.test(String(attemptUrl || '')) || !window.nexora?.fetchUrl) {
+	      return {};
+	    }
+	    const cachedProbe = getCachedStreamProbe(`series:${attemptUrl}`);
+	    if (cachedProbe) return { ...cachedProbe, probeCached: true };
+	    try {
+	      const response = await window.nexora.fetchUrl(attemptUrl, {
+	        method: 'GET',
+	        timeout: 10000,
+	        accept: 'video/*,application/vnd.apple.mpegurl,application/x-mpegURL,application/octet-stream,*/*',
+	        headers: { ...streamHeaders, Range: 'bytes=0-1023' },
+	      });
+	      const probe = {
+	        httpStatus: response?.status || '',
+	        contentType: getHeaderValue(response?.headers, 'content-type'),
+	        rangeSupport: getHeaderValue(response?.headers, 'accept-ranges'),
+	        contentRange: getHeaderValue(response?.headers, 'content-range'),
+	        bodyPreview: /json|text/i.test(getHeaderValue(response?.headers, 'content-type'))
+	          ? String(response?.body || '').slice(0, 240)
+	          : '',
+	        requestMethod: 'GET',
+	        proxied: isProxiedPlaybackUrl(attemptUrl),
+	        playerEngineAttempted,
+	        probeResult: response?.ok ? 'ok' : 'failed',
+	      };
+	      setCachedStreamProbe(`series:${attemptUrl}`, probe);
+	      return probe;
+	    } catch (error) {
+	      return {
+	        httpStatus: '',
+	        contentType: '',
+	        requestMethod: 'GET',
+	        playerEngineAttempted,
+	        probeResult: 'error',
+	        probeError: error?.name || 'probe-error',
+	      };
+	    }
+	  }, [media.type, streamHeaders]);
+
   const needsAdvancedPlayer = useCallback((reason, details = {}) => {
     // A source that already produced playable output must not be reclassified
     // as a codec incompatibility solely because a near-end seek hit the
@@ -3819,6 +3927,17 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
         engine: playbackEngineAttempted,
         urlMode: isProxiedPlaybackUrl(streamUrl) ? 'proxied' : 'direct',
       });
+	    } else if (media.type === 'series') {
+	      probePromise = probeSeriesPlaybackAttempt(streamUrl, playbackEngineAttempted).then((probe) => {
+	        if (!attemptActive) return probe;
+        streamProbeRef.current = probe;
+        logPlaybackDiagnostic('info', 'Series stream probe completed.', {
+          ...probe,
+          playbackState: 'probing',
+          playerEngineAttempted: playbackEngineAttempted,
+        });
+        return probe;
+      });
     } else if (media.type === 'live') {
       logPlaybackDiagnostic('info', 'Live TV playback attempt started.', {
         playbackState: 'loading',
@@ -3839,9 +3958,14 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     }
 
     const getProbeDetails = async () => {
-      if (!['movie', 'live'].includes(media.type)) return {};
+      if (!['movie', 'series', 'live'].includes(media.type)) return {};
       if (media.type === 'movie') {
         const probe = await probeMoviePlaybackAttempt(streamUrl, playbackEngineAttempted);
+        if (attemptActive) streamProbeRef.current = probe;
+        return probe;
+      }
+      if (media.type === 'series') {
+        const probe = await probeSeriesPlaybackAttempt(streamUrl, playbackEngineAttempted);
         if (attemptActive) streamProbeRef.current = probe;
         return probe;
       }
@@ -4259,6 +4383,8 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
             setError('This provider blocked the stream for the current account or request headers.');
           } else if (String(hlsDetail).includes('manifest')) {
             setError('This stream manifest could not be parsed by the in-app player.');
+          } else if (diagnosticDetails.contentType?.includes('json') || diagnosticDetails.contentType?.startsWith('text/')) {
+            setError('The provider returned a non-video response instead of media. Check account access, IP authorization, or provider limits.');
           } else {
             setError(mpvError || 'This stream reached the in-app player, but Chromium did not decode video frames.');
           }
@@ -4658,6 +4784,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 	      logTranscodePipelinePhase('hls-canplay');
 	      handleStreamReady('canplay');
 	      setIsLiveBuffering(false);
+	      revealControls();
 	    };
     const onVideoError = async () => {
       logDebugObject('error', 'NEXORA_VIDEO_ELEMENT_ERROR', {
@@ -4739,6 +4866,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       logLiveVideoEvent('stalled');
       setIsLiveBuffering(true);
       setStatus('Buffering');
+      revealControls(true);
     };
     const onVideoWaiting = () => {
       logMovieVideoEvent('waiting');
@@ -4746,6 +4874,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       logLiveVideoEvent('waiting');
       setIsLiveBuffering(true);
       setStatus('Buffering');
+      revealControls(true);
     };
     const onVideoAbort = () => {
       logMovieVideoEvent('abort');
@@ -5624,10 +5753,32 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     }
 
     try {
+      const estimate = await window.nexora.estimateDownload?.({ url: downloadUrl, headers: streamHeaders });
+      const estimatedBytes = Number(estimate?.contentBytes || 0) || 0;
+      const storage = await window.nexora.getDownloadStorageInfo?.();
+      const availableBytes = Number(storage?.freeBytes || estimate?.freeBytes || 0) || 0;
+      const hasKnownShortfall = estimatedBytes > 0 && availableBytes > 0 && availableBytes < estimatedBytes;
+      const confirmation = await window.nexora.confirmDialog?.({
+        title: 'Download for offline playback?',
+        message: hasKnownShortfall
+          ? `Media size: ${formatDownloadBytes(estimatedBytes)}. Free space: ${formatDownloadBytes(availableBytes)}. Free ${formatDownloadBytes(estimatedBytes - availableBytes)} before downloading.`
+          : `Media size: ${formatDownloadBytes(estimatedBytes)}. Free space: ${formatDownloadBytes(availableBytes)}.`,
+        confirmLabel: hasKnownShortfall ? 'Cancel' : 'Download',
+        cancelLabel: hasKnownShortfall ? 'Close' : 'Cancel',
+        type: hasKnownShortfall ? 'warning' : 'info',
+      });
+      if (hasKnownShortfall || !confirmation?.confirmed) {
+        setDownloadStatus('');
+        return;
+      }
       setDownloadStatus('Starting download');
       const result = await scheduleDownload({
         mediaId: media.id,
+        downloadId: `${user?.id || 'account'}-${settings?.activeProfileId || 'default'}-${media.id}`,
+        accountId: user?.id || '',
+        profileId: settings?.activeProfileId || 'default',
         ownerId: user?.id || '',
+        sourceId: getDownloadSourceId(media),
         url: downloadUrl,
         title: getDownloadTitle(media),
         type: media.type === 'series' ? 'episode' : 'movie',
@@ -5661,7 +5812,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     } catch (downloadError) {
       setDownloadStatus(downloadError?.message || 'Download failed');
     }
-  }, [media, onDownloadComplete, openDownloadPaywall, showPlayerNotice, streamHeaders, user?.id]);
+  }, [media, onDownloadComplete, openDownloadPaywall, settings?.activeProfileId, showPlayerNotice, streamHeaders, user?.id]);
 
   const handleDownloadMedia = useCallback(async () => {
     const downloadUrl = sourceUrl || getMediaStreamUrl(media);
@@ -5689,7 +5840,8 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 
     let currentSettings = {};
     try {
-      currentSettings = await readCurrentSettings();
+      const cachedSettings = await readCurrentSettings();
+      currentSettings = { ...cachedSettings, ...(settings || {}) };
     } catch {
       openDownloadPaywall();
       return;
@@ -5705,7 +5857,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
     } catch (downloadError) {
       setDownloadStatus(downloadError?.message || 'Download failed');
     }
-  }, [canDownloadMedia, media, openDownloadPaywall, showPlayerNotice, sourceUrl, startDownloadFlow, user?.id]);
+  }, [canDownloadMedia, media, openDownloadPaywall, settings, showPlayerNotice, sourceUrl, startDownloadFlow, user?.id]);
 
   function handleBackClick(event) {
     event.preventDefault();
@@ -6491,7 +6643,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
 
       {!isMpvPlaybackVisible ? (
         <>
-          {shouldShowSeriesQueue(media.type, episodePanelEpisodes.length) ? <aside className="reference-player-rail" aria-label="Up next">
+          {shouldShowSeriesQueue(media.type, episodePanelEpisodes.length) ? <aside ref={episodeRailRef} className="reference-player-rail" aria-label="Series episodes">
             <header>
               <h2>Up Next</h2>
               {availableSeasonNumbers.length > 1 ? (
@@ -6513,7 +6665,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
             </header>
             <div className="reference-player-episodes">
               {(episodePanelEpisodes.length ? episodePanelEpisodes : [media]).map((episode, index) => {
-                const active = episode.id === media.id;
+                const active = episodesRepresentSameItem(episode, media);
                 const progressPercent = getEpisodeProgressPercent(active ? {
                   ...episode,
                   progressSeconds: media.progressSeconds || media.resumeTime || episode.progressSeconds,
@@ -6525,7 +6677,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
                     key={episode.id || `${getEpisodeLabel(episode)}-${index}`}
                     className={active ? 'active' : ''}
                     aria-current={active ? 'true' : undefined}
-                    onClick={() => (episode.id === media.id ? revealControls() : playEpisode(episode, { resumeTime: 0 }))}
+                    onClick={() => (active ? revealControls() : playEpisode(episode, { resumeTime: 0 }))}
                   >
                     <span className="reference-episode-art">
                       <EpisodeArtwork episode={episode} fallbackArtwork={media.seriesArtworkUrl || getArtwork(media)} />
@@ -6546,6 +6698,13 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
               })}
             </div>
           </aside> : null}
+
+          {isSeriesContent && !episodePanelEpisodes.length && seriesNavigationStatus !== 'idle' ? (
+            <div className="reference-player-navigation-status" role="status">
+              {seriesNavigationStatus === 'loading' ? 'Loading episodes…' : 'Could not load episodes'}
+              {seriesNavigationStatus === 'error' ? <button type="button" onClick={() => setSeriesNavigationRetry((value) => value + 1)}>Retry</button> : null}
+            </div>
+          ) : null}
 
           {media.type !== 'live' ? <section className="reference-player-metadata">
             <h2>{media.seriesTitle || media.title}</h2>

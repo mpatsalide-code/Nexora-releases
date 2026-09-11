@@ -1,8 +1,10 @@
 import { Eye, EyeOff, LoaderCircle, Lock, Mail, ShieldQuestion, UserPlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { SECURITY_QUESTIONS, useAuth } from '../auth/AuthProvider.jsx';
-import LoginBrandPanel from '../components/LoginBrandPanel.jsx';
 import NexoraWordmark from '../components/NexoraWordmark.jsx';
+
+// LoginBrandPanel is intentionally replaced by the coordinated login-v5
+// presentation below; authentication logic remains in this page/AuthProvider.
 
 const RECORDS_MISMATCH_MESSAGE = "The information provided doesn't match our records.";
 
@@ -30,6 +32,7 @@ export default function LoginPage() {
   const [otpIndex, setOtpIndex] = useState(0);
   const [otpMessage, setOtpMessage] = useState('');
   const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpFeedback, setOtpFeedback] = useState('idle');
   const [rememberMe, setRememberMe] = useState(Boolean(rememberedEmail));
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
@@ -100,17 +103,22 @@ export default function LoginPage() {
 
   async function handleOtpSubmit(event) {
     event.preventDefault();
+    if (busy || otpFeedback === 'success') return;
     const code = otp.join('');
     if (code.length !== 6) { setError('Enter the 6-digit verification code.'); return; }
     setBusy(true); setError(''); setOtpMessage('Verifying…');
     try {
       await verifySignupOtp(email, code);
+      setOtpFeedback('success');
       setOtpMessage('Email verified.');
-      setMode('login');
-      setPassword('');
-      setResetSuccessMessage('Email verified. You can now sign in.');
+      window.setTimeout(() => {
+        setMode('login');
+        setPassword('');
+        setResetSuccessMessage('Email verified. You can now sign in.');
+      }, 420);
     } catch (verifyError) {
       setOtpMessage('');
+      setOtpFeedback('error');
       setError(/expired/i.test(verifyError?.message || '') ? 'This verification code has expired.' : "That code isn't correct. Please try again.");
     } finally { setBusy(false); }
   }
@@ -118,6 +126,7 @@ export default function LoginPage() {
   function updateOtp(index, value) {
     const digit = String(value || '').replace(/\D/g, '').slice(-1);
     const next = [...otp]; next[index] = digit; setOtp(next);
+    setOtpFeedback('idle');
     if (digit && index < 5) { setOtpIndex(index + 1); }
   }
 
@@ -375,17 +384,25 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="auth-page auth-page-reference">
+    <main className={`auth-page auth-page-reference auth-transition-shell auth-mode-${mode}`}>
       <div className="auth-backdrop" />
       <div className="auth-art-mosaic" aria-hidden="true">
         {Array.from({ length: 20 }).map((_, index) => <span key={index} />)}
       </div>
-      <LoginBrandPanel />
-      <section className="auth-panel onboarding-panel">
-        <div className="auth-brand">
-          <NexoraWordmark className="auth-brand-wordmark" />
-        </div>
-
+      <div className="auth-v5-stage">
+      <aside className="auth-v5-panel auth-v5-panel-signin" aria-hidden={mode !== 'login'}>
+        <NexoraWordmark className="auth-brand-wordmark" />
+        <h2>Welcome back.</h2>
+        <p>Pick up exactly where you left off, across every screen.</p>
+        <button type="button" onClick={() => { setMode('signup'); setError(''); }}>Create account</button>
+      </aside>
+      <aside className="auth-v5-panel auth-v5-panel-signup" aria-hidden={mode !== 'signup'}>
+        <NexoraWordmark className="auth-brand-wordmark" />
+        <h2>Make it yours.</h2>
+        <p>Create your account and keep your library connected everywhere.</p>
+        <button type="button" onClick={() => { setMode('login'); setError(''); }}>Sign in</button>
+      </aside>
+      <section className="auth-panel onboarding-panel auth-v5-form-panel">
         <div>
           <h1>{mode === 'login' ? 'Welcome back' : mode === 'signup' ? 'Create your account' : mode === 'otp' ? 'Verify your email' : 'Reset your password'}</h1>
           <p>
@@ -397,7 +414,9 @@ export default function LoginPage() {
                 : isLocalAuthEnabled
                   ? 'Verify your identity locally on this device to set a new password. No email is sent.'
                   : 'Cloud sign-in is unavailable in this build.'
-              : isCloudAuthEnabled
+              : mode === 'signup'
+                ? 'Create your Nexora account to keep your experience connected.'
+                : isCloudAuthEnabled
                 ? 'Sign in to continue watching across all your devices.'
                 : isLocalAuthEnabled
                   ? 'Sign in to continue watching on this device.'
@@ -409,7 +428,7 @@ export default function LoginPage() {
           <form onSubmit={handleOtpSubmit} className="auth-form otp-form">
             <p className="auth-otp-label">Verify your email</p>
             <p className="auth-otp-copy">{otpMessage || `We sent a 6-digit verification code to ${maskEmail(email)}.`}</p>
-            <div className="auth-otp-grid" role="group" aria-label="Email verification code">
+            <div className={`auth-otp-grid auth-otp-${otpFeedback}`} role="group" aria-label="Email verification code">
               {otp.map((digit, index) => (
                 <input
                   autoFocus={index === otpIndex}
@@ -429,11 +448,12 @@ export default function LoginPage() {
                   onPaste={(event) => {
                     const pasted = event.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
                     const fields = event.currentTarget.parentElement?.querySelectorAll('input');
-                    if (pasted.length > 1) { event.preventDefault(); setOtp(pasted.padEnd(6, ' ').split('').map((value) => value.trim())); setOtpIndex(Math.min(5, pasted.length)); fields?.[Math.min(5, pasted.length)]?.focus(); }
+                    if (pasted.length > 0) { event.preventDefault(); const start = index; const next = [...otp]; pasted.slice(0, 6 - start).split('').forEach((value, offset) => { next[start + offset] = value; }); setOtp(next); setOtpFeedback('idle'); const focusIndex = Math.min(5, start + pasted.length); setOtpIndex(focusIndex); fields?.[focusIndex]?.focus(); }
                   }}
                 />
               ))}
             </div>
+            {otpFeedback === 'success' ? <div className="auth-otp-success-mark" role="status" aria-live="polite">✓ <span>Email verified</span></div> : null}
             {error ? <div className="auth-error" role="alert">{error}</div> : null}
             <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Verify email'}</button>
             <div className="auth-options">
@@ -544,21 +564,20 @@ export default function LoginPage() {
           ) : renderLocalForgotFlow()
         ) : (
           <form onSubmit={handleSubmit} className="auth-form">
+            {mode === 'signup' ? (
+              <>
+                <div className="auth-field">
+                  <label htmlFor="auth-display-name">Name</label>
+                  <div className="input-shell"><UserPlus size={18} /><input id="auth-display-name" type="text" value={displayName} onChange={(event) => setDisplayName(event.target.value)} autoComplete="name" required /></div>
+                </div>
+              </>
+            ) : null}
+
             <div className="auth-field">
               <label htmlFor="auth-email">Email address</label>
               <div className="input-shell">
                 <Mail size={18} />
-                <input
-                  id="auth-email"
-                  name="email"
-                  type="email"
-                  placeholder="you@example.com"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  autoComplete="email"
-                  autoFocus={mode === 'login' && !rememberedEmail}
-                  required
-                />
+                <input id="auth-email" name="email" type="email" placeholder="you@example.com" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" autoFocus={mode === 'login' && !rememberedEmail} required />
               </div>
             </div>
 
@@ -566,36 +585,15 @@ export default function LoginPage() {
               <label htmlFor="auth-password">Password</label>
               <div className="input-shell">
                 <Lock size={18} />
-                <input
-                  id="auth-password"
-                  name="password"
-                  type={showPassword ? 'text' : 'password'}
-                  placeholder="Enter your password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                  autoFocus={mode === 'login' && Boolean(rememberedEmail)}
-                  minLength={6}
-                  required
-                />
-                <button type="button" className="icon-button" onClick={() => setShowPassword((current) => !current)} aria-label="Toggle password visibility">
-                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                </button>
+                <input id="auth-password" name="password" type={showPassword ? 'text' : 'password'} placeholder="Enter your password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} autoFocus={mode === 'login' && Boolean(rememberedEmail)} minLength={6} required />
+                <button type="button" className="icon-button" onClick={() => setShowPassword((current) => !current)} aria-label="Toggle password visibility">{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
               </div>
             </div>
 
-            {mode === 'signup' ? (
-              <>
-                <div className="auth-field">
-                  <label htmlFor="auth-display-name">Name</label>
-                  <div className="input-shell"><UserPlus size={18} /><input id="auth-display-name" type="text" value={displayName} onChange={(event) => setDisplayName(event.target.value)} autoComplete="name" required /></div>
-                </div>
-                <div className="auth-field">
-                  <label htmlFor="auth-confirm-password">Confirm password</label>
-                  <div className="input-shell"><Lock size={18} /><input id="auth-confirm-password" type={showPassword ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} required /></div>
-                </div>
-              </>
-            ) : null}
+            {mode === 'signup' ? <div className="auth-field">
+              <label htmlFor="auth-confirm-password">Confirm password</label>
+              <div className="input-shell"><Lock size={18} /><input id="auth-confirm-password" type={showPassword ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} required /><button type="button" className="icon-button" onClick={() => setShowPassword((current) => !current)} aria-label="Toggle password visibility">{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button></div>
+            </div> : null}
 
             {mode === 'signup' && isLocalAuthEnabled ? (
               <>
@@ -625,14 +623,10 @@ export default function LoginPage() {
             ) : null}
 
             <div className="auth-options">
-              <label className="checkbox-line">
-                <input
-                  type="checkbox"
-                  checked={rememberMe}
-                  onChange={(event) => setRememberMe(event.target.checked)}
-                />
+              {mode === 'login' ? <label className="checkbox-line">
+                <input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} />
                 <span>Remember me</span>
-              </label>
+              </label> : <span />}
               {mode === 'login' ? (
                 <button type="button" onClick={enterForgotMode}>Forgot password?</button>
               ) : null}
@@ -670,6 +664,7 @@ export default function LoginPage() {
           </form>
         )}
       </section>
+      </div>
     </main>
   );
 }

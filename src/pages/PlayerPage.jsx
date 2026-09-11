@@ -39,7 +39,7 @@ function PlayerFallback({ title, message, onBack }) {
   return <PlayerShellState kind="error" title={title} message={message} onBack={onBack} />;
 }
 
-function PlayerPage({ user, media, settings, isFavorite, exitRequest, onBack, onProgress, onChangeMedia, onUpdateSettings, onDownloadComplete, onToggleFavorite }) {
+function PlayerPage({ user, media, settings, isFavorite, exitRequest, onBack, onProgress, onChangeMedia, onUpdateSettings, onDownloadComplete, onToggleFavorite, liveChannels = [] }) {
   useEffect(() => {
     console.info('PLAYER_ROUTE_ENTERED', {
       mediaType: media?.type || 'unknown',
@@ -76,6 +76,7 @@ function PlayerPage({ user, media, settings, isFavorite, exitRequest, onBack, on
           onUpdateSettings={onUpdateSettings}
           onDownloadComplete={onDownloadComplete}
           onToggleFavorite={onToggleFavorite}
+          liveChannels={liveChannels}
         />
       </PlayerErrorBoundary>
     </main>

@@ -54,6 +54,8 @@ const SETTINGS_TABS = [
   { id: 'general', label: 'General' },
   { id: 'sources', label: 'Sources' },
   { id: 'playback', label: 'Playback' },
+  { id: 'downloads', label: 'Downloads' },
+  { id: 'categories', label: 'Categories' },
   { id: 'subtitles', label: 'Subtitles' },
   { id: 'account', label: 'Account' },
   { id: 'premium', label: 'Premium' },
@@ -636,11 +638,13 @@ function SettingsSection({
   function renderGeneral() {
     return (
       <div className="settings-reference-group" aria-label="General settings">
+        <div className="settings-subsection-label">Provider health</div>
         {getProviderHealthRows(providerSignals).map((row) => (
           <SettingsRow key={row.key} icon={ShieldCheck} title={row.key === 'overall' ? 'Provider Health' : row.label} detail={row.key === 'overall' ? 'Local connection status from recent catalog, EPG, and playback activity.' : `Independent ${row.label} health evidence.`}>
             <span className="settings-status-label"><Check size={14} /> {row.state.charAt(0) + row.state.slice(1).toLowerCase()}</span>
           </SettingsRow>
         ))}
+        <div className="settings-subsection-label">Appearance</div>
         <SettingsRow icon={Palette} title="Appearance" detail="Choose Nexora's real accent theme.">
           <NexoraSelect label="Appearance theme" value={currentTheme} onChange={(event) => onThemeChange?.(event.target.value)}>
             {NEXORA_THEME_OPTIONS.map((theme) => (
@@ -648,6 +652,7 @@ function SettingsSection({
             ))}
           </NexoraSelect>
         </SettingsRow>
+        <div className="settings-subsection-label">App behavior</div>
         <SettingsRow
           icon={RefreshCw}
           title="Reload Nexora"
@@ -664,6 +669,7 @@ function SettingsSection({
         <SettingsRow icon={Languages} title="Language" detail="The current Nexora interface is available in English only." unavailable>
           <span className="settings-unavailable-label">English</span>
         </SettingsRow>
+        <div className="settings-subsection-label">Safety & privacy</div>
         <SettingsRow icon={LockKeyhole} title="Parental Controls" detail={parentalEnabled ? 'A local PIN protects restricted playback.' : 'Set a local PIN for restricted playback.'}>
           <button type="button" className="settings-row-action" onClick={() => openSubview(PARENTAL_VIEW)}>
             {parentalEnabled ? 'On' : 'Off'} <ChevronRight size={15} />
@@ -737,6 +743,20 @@ function SettingsSection({
     );
   }
 
+  function renderDownloads() {
+    return <div className="settings-reference-group" aria-label="Download settings">
+      <SettingsRow icon={Download} title="Offline downloads" detail="Movies and series episodes use encrypted local storage in the desktop app."><span className="settings-status-label"><Check size={14} /> Desktop</span></SettingsRow>
+      <SettingsRow icon={Download} title="Concurrent downloads" detail="The scheduler keeps two downloads active at a time."><span className="settings-status-label">2 active</span></SettingsRow>
+    </div>;
+  }
+
+  function renderCategories() {
+    return <div className="settings-reference-group" aria-label="Category settings">
+      <SettingsRow icon={Monitor} title="Category browsing" detail="Movie, series, and Live TV categories are searchable and virtualized for large provider catalogs."><span className="settings-status-label"><Check size={14} /> Enabled</span></SettingsRow>
+      <SettingsRow icon={RefreshCw} title="Provider category recovery" detail="Legacy catalogs recover category names and counts from stored media when metadata is missing."><span className="settings-status-label"><Check size={14} /> Automatic</span></SettingsRow>
+    </div>;
+  }
+
   function renderAccount() {
     const profiles = Array.isArray(settings?.profiles) && settings.profiles.length ? settings.profiles : [{ profileId: 'default', displayName: 'Main Profile', avatar: 'blue' }];
     const activeProfile = profiles.find((profile) => profile.profileId === settings?.activeProfileId) || profiles[0];
@@ -777,7 +797,7 @@ function SettingsSection({
           <NexoraWordmark className="settings-about-wordmark" />
           <div>
             <strong>Nexora</strong>
-            <span>Version {appInfo?.version || '0.1.20-beta.5-manual.5'}</span>
+            <span>Version {appInfo?.version || '0.1.20-beta.5-manual.6'}</span>
           </div>
           <span className="settings-unavailable-label">{platformLabel(appInfo?.platform || window.nexora?.platform)}</span>
         </div>
@@ -1031,7 +1051,7 @@ function SettingsSection({
       >
         <SettingsGroup
           id={`settings-${activeTab}`}
-          title={{ general: 'Appearance & health', sources: 'Connected sources', playback: 'Playback behavior', subtitles: 'Subtitle preferences', account: 'Profiles & account', premium: 'Membership & billing', keybinds: 'Keyboard controls', about: 'Nexora & updates' }[activeTab]}
+          title={{ general: 'Appearance & health', sources: 'Connected sources', playback: 'Playback behavior', downloads: 'Offline downloads', categories: 'Catalog categories', subtitles: 'Subtitle preferences', account: 'Profiles & account', premium: 'Membership & billing', keybinds: 'Keyboard controls', about: 'Nexora & updates' }[activeTab]}
           description=""
           open={accordionOpen}
           onToggle={() => setAccordionOpen((value) => !value)}
@@ -1040,6 +1060,8 @@ function SettingsSection({
           {activeTab === 'sources' ? renderSources() : null}
           {activeTab === 'playback' ? renderPlayback() : null}
           {activeTab === 'subtitles' ? renderSubtitles() : null}
+          {activeTab === 'downloads' ? renderDownloads() : null}
+          {activeTab === 'categories' ? renderCategories() : null}
           {activeTab === 'account' ? renderAccount() : null}
           {activeTab === 'premium' ? renderPremium() : null}
           {activeTab === 'keybinds' ? renderKeybinds() : null}

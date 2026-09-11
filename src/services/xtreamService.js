@@ -55,8 +55,11 @@ export function extractXtreamCredentialsFromUrl(value) {
 
   try {
     const parsed = new URL(/^https?:\/\//i.test(rawValue) ? rawValue : `http://${rawValue}`);
-    const username = parsed.searchParams.get('username') || '';
-    const password = parsed.searchParams.get('password') || '';
+    // Providers commonly vary parameter casing. Normalize keys once while
+    // preserving URLSearchParams decoding for escaped credentials.
+    const params = new Map(Array.from(parsed.searchParams.entries()).map(([key, entryValue]) => [key.toLowerCase(), entryValue]));
+    const username = params.get('username') || '';
+    const password = params.get('password') || '';
     if (!username || !password) return null;
 
     return {
@@ -428,12 +431,23 @@ function buildLiveUrl(credentials, streamId) {
   return `${credentials.serverUrl}/live/${credentials.username}/${credentials.password}/${streamId}.${credentials.streamFormat || 'ts'}`;
 }
 
-function buildMovieUrl(credentials, streamId, extension = 'mp4') {
+export function buildMovieUrl(credentials, streamId, extension = 'mp4') {
   return `${credentials.serverUrl}/movie/${credentials.username}/${credentials.password}/${streamId}.${extension || 'mp4'}`;
 }
 
-function buildSeriesEpisodeUrl(credentials, episodeId, extension = 'mp4') {
+export function buildSeriesEpisodeUrl(credentials, episodeId, extension = 'mp4') {
   return `${credentials.serverUrl}/series/${credentials.username}/${credentials.password}/${episodeId}.${extension || 'mp4'}`;
+}
+
+// Xtream panels may provide a canonical direct_source for VOD items.  It is
+// authoritative when present; constructing a /movie URL is only the fallback
+// for panels that omit it from their stream catalogue.
+export function resolveXtreamVodSource({ directSource, credentials, streamId, extension = 'mp4', series = false }) {
+  const direct = String(directSource || '').trim();
+  if (direct) return direct;
+  return series
+    ? buildSeriesEpisodeUrl(credentials, streamId, extension)
+    : buildMovieUrl(credentials, streamId, extension);
 }
 
 function getProviderEpisodeTitle(rawTitle, seasonNumber, episodeNumber) {
@@ -526,6 +540,7 @@ function normalizeEpgItems(response) {
     .sort((left, right) => getEpgTimeMs(left) - getEpgTimeMs(right));
 }
 
+/* eslint-disable no-unused-vars -- legacy mapping helpers retained for bounded fixtures */
 function mapLiveStream(stream, context) {
   const title = cleanTitle(stream.name || stream.title || `Live ${stream.stream_id}`);
   const category = categoryName(context.liveCategories, stream.category_id, 'Live TV');
@@ -584,7 +599,12 @@ function mapVodStream(stream, context) {
     logoUrl: artwork,
     coverUrl: artwork,
     posterUrl: artwork,
-    streamUrl: buildMovieUrl(context.credentials, stream.stream_id, extension),
+    streamUrl: resolveXtreamVodSource({
+      directSource: stream.direct_source || stream.directSource,
+      credentials: context.credentials,
+      streamId: stream.stream_id,
+      extension,
+    }),
     userAgent: context.credentials.userAgent,
     referer: context.credentials.referrer,
     origin: context.credentials.origin,
@@ -721,6 +741,7 @@ async function fetchGeneratedM3uFallback(credentials, context) {
 
   return [];
 }
+/* eslint-enable no-unused-vars */
 
 export async function testXtreamConnection(rawCredentials) {
   const credentials = normalizeXtreamCredentials(rawCredentials);
@@ -761,85 +782,6 @@ export function describeXtreamImportWarning(failedCategories = []) {
 // (get_vod_categories etc., used only for grouTitle context), a failure here
 // directly means that content type will show 0 items, which previously
 // looked identical to a fully successful import.
-async function fetchXtreamStreamList(credentials, action, category, failedCategories) {
-  try {
-    const result = await fetchXtreamAction(credentials, action);
-    return Array.isArray(result) ? result : [];
-  } catch (error) {
-    console.error(`Nexora Xtream import: failed to fetch ${category} streams (${action}):`, error);
-    failedCategories.push(category);
-    return [];
-  }
-}
-
-export async function fetchXtreamPlaylist(rawCredentials, name) {
-  const credentials = normalizeXtreamCredentials(rawCredentials);
-  if (!credentials.serverUrl || !credentials.username || !credentials.password) {
-    throw new Error('Xtream server URL, username, and password are required.');
-  }
-
-  const failedCategories = [];
-
-  const [
-    account,
-    liveCategories,
-    vodCategories,
-    seriesCategories,
-    liveStreams,
-    vodStreams,
-    seriesStreams,
-  ] = await Promise.all([
-    fetchXtreamAction(credentials, XTREAM_ACTIONS.accountInfo).catch(() => null),
-    fetchXtreamAction(credentials, XTREAM_ACTIONS.liveCategories).catch((error) => {
-      console.error('Nexora Xtream import: failed to fetch live categories:', error);
-      return [];
-    }),
-    fetchXtreamAction(credentials, XTREAM_ACTIONS.vodCategories).catch((error) => {
-      console.error('Nexora Xtream import: failed to fetch movie categories:', error);
-      return [];
-    }),
-    fetchXtreamAction(credentials, XTREAM_ACTIONS.seriesCategories).catch((error) => {
-      console.error('Nexora Xtream import: failed to fetch series categories:', error);
-      return [];
-    }),
-    fetchXtreamStreamList(credentials, XTREAM_ACTIONS.liveStreams, 'live', failedCategories),
-    fetchXtreamStreamList(credentials, XTREAM_ACTIONS.vodStreams, 'movie', failedCategories),
-    fetchXtreamStreamList(credentials, XTREAM_ACTIONS.seriesStreams, 'series', failedCategories),
-  ]);
-
-  const context = getPlaylistContext(name, credentials, {
-    live: liveCategories,
-    vod: vodCategories,
-    series: seriesCategories,
-  });
-
-  let items = [
-    ...(Array.isArray(liveStreams) ? liveStreams.map((stream) => mapLiveStream(stream, context)) : []),
-    ...(Array.isArray(vodStreams) ? vodStreams.map((stream) => mapVodStream(stream, context)) : []),
-    ...(Array.isArray(seriesStreams) ? seriesStreams.map((series) => mapSeriesItem(series, context)) : []),
-  ];
-
-  if (!items.length) {
-    items = await fetchGeneratedM3uFallback(credentials, context);
-  }
-
-  if (!items.length) {
-    throw new Error('No playable Xtream entries were found for this account.');
-  }
-
-  items.importInfo = {
-    sourceType: 'xtream',
-    account,
-    categories: {
-      live: Array.isArray(liveCategories) ? liveCategories.length : 0,
-      movie: Array.isArray(vodCategories) ? vodCategories.length : 0,
-      series: Array.isArray(seriesCategories) ? seriesCategories.length : 0,
-    },
-    failedCategories,
-  };
-  return items;
-}
-
 function flattenSeriesEpisodes(details) {
   if (Array.isArray(details?.episodes)) return details.episodes;
   if (!details?.episodes || typeof details.episodes !== 'object') return [];
@@ -905,7 +847,13 @@ export async function fetchXtreamSeriesEpisodes(series) {
       logoUrl: artwork,
       coverUrl: artwork,
       posterUrl: artwork,
-      streamUrl: buildSeriesEpisodeUrl(credentials, episode.id, extension),
+      streamUrl: resolveXtreamVodSource({
+        directSource: episode.direct_source || episode.directSource,
+        credentials,
+        streamId: episode.id,
+        extension,
+        series: true,
+      }),
       userAgent: credentials.userAgent,
       referer: credentials.referrer,
       origin: credentials.origin,

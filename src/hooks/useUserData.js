@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getFavoriteKey,
   loadUserData,
@@ -14,6 +14,7 @@ import {
   upsertDownload,
   upsertHistory,
 } from '../services/userDataService.js';
+import { getProfileSettings, migrateProfiles, PROFILE_SETTING_KEYS, removeProfileData, scopeCollection, withProfile } from '../services/profileService.js';
 
 function getNow() {
   return typeof globalThis.performance !== 'undefined' && typeof globalThis.performance.now === 'function'
@@ -21,7 +22,8 @@ function getNow() {
     : Date.now();
 }
 
-export function useUserData() {
+export function useUserData(ownerId = '') {
+  const downloadGenerationRef = useRef(new Map());
   const [data, setData] = useState({
     favorites: [],
     history: [],
@@ -34,6 +36,17 @@ export function useUserData() {
   const favoritePersistTimerRef = useRef(0);
   const favoritePersistSequenceRef = useRef(0);
   const historyPersistTimerRef = useRef(0);
+  const activeProfileId = data.settings?.activeProfileId || 'default';
+  const scopedFavorites = useMemo(() => scopeCollection(data.favorites, activeProfileId), [data.favorites, activeProfileId]);
+  const scopedHistory = useMemo(() => scopeCollection(data.history, activeProfileId), [data.history, activeProfileId]);
+  const scopedDownloads = useMemo(
+    () => (data.downloads || []).filter((download) => (download.profileId || 'default') === activeProfileId),
+    [data.downloads, activeProfileId],
+  );
+  const scopedPlaylists = useMemo(
+    () => (data.playlists || []).filter((playlist) => (playlist.profileId || 'default') === activeProfileId),
+    [data.playlists, activeProfileId],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -50,31 +63,79 @@ export function useUserData() {
         if (!cancelled && latestProgress) setLoadProgress(latestProgress);
       });
     };
-    loadUserData(handleProgress).then((cache) => {
+    setLoading(true);
+    setData({ favorites: [], history: [], downloads: [], playlists: [], settings: { theme: 'dark', displayMode: 'desktop', playbackEngine: 'auto', playbackEngineUserSelected: false } });
+    loadUserData(handleProgress, ownerId).then((cache) => {
       if (!cancelled) {
-        setData(cache);
-        // Parse is done, but the dashboard still groups the catalog in a worker;
-        // reflect that as "indexing" until the app signals content is ready.
-        setLoadProgress({ stage: 'indexing', loaded: 1, total: 1 });
+        const migrated = migrateProfiles(cache);
+        const activeProfileId = migrated.activeProfileId || 'default';
+        // A renderer restart cannot have an in-memory transfer still running.
+        // Treat persisted active records as resumable so the UI never presents
+        // an orphaned “Downloading 0%” job indefinitely after relaunch.
+        const recoveredDownloads = (migrated.downloads || []).map((download) => {
+          const status = String(download?.status || '').toLowerCase();
+          return ['downloading', 'resuming', 'pausing'].includes(status)
+            ? { ...download, status: 'paused' }
+            : download;
+        });
+        const taggedPlaylists = (migrated.playlists || []).map((playlist) => ({ ...playlist, profileId: playlist.profileId || 'default' }));
+        const taggedFavorites = (migrated.favorites || []).map((item) => withProfile(item, item.profileId || 'default'));
+        const taggedHistory = (migrated.history || []).map((item) => withProfile(item, item.profileId || 'default'));
+        setData({ ...migrated, downloads: recoveredDownloads, playlists: taggedPlaylists, favorites: taggedFavorites, history: taggedHistory, settings: getProfileSettings({ ...migrated.settings, activeProfileId }, activeProfileId) });
+        // Hydration is the critical startup boundary. Section grouping and
+        // category enrichment may continue independently and must never keep
+        // the whole app behind the blocking loader.
+        setLoadProgress({ stage: 'ready', loaded: 1, total: 1 });
+        console.info('CATEGORY_INDEX_SETTLED', { reason: 'catalog-usable' });
         setLoading(false);
       }
+    }).catch((error) => {
+      // A corrupt/unavailable local cache must not leave the authenticated
+      // shell behind the indexing splash forever. Recover with an empty
+      // account-scoped dataset so Home can render and the user can retry the
+      // source operation from Settings.
+      console.error('Nexora user-data hydration failed; continuing with an empty cache:', error);
+      if (cancelled) return;
+      setData({
+        favorites: [],
+        history: [],
+        downloads: [],
+        playlists: [],
+        settings: { theme: 'dark', displayMode: 'desktop', playbackEngine: 'auto', playbackEngineUserSelected: false },
+      });
+      setLoadProgress({ stage: 'ready', loaded: 0, total: 0 });
+      setLoading(false);
     });
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(progressFrame);
     };
-  }, []);
+  }, [ownerId]);
 
   useEffect(() => {
     if (!window.nexora?.onDownloadProgress) return undefined;
 
     return window.nexora.onDownloadProgress((event = {}) => {
+      if (event.ownerId && event.ownerId !== ownerId) return;
       const record = event.downloadRecord;
       if (!record?.id && !event.mediaId) return;
+      const eventAccountId = record?.accountId || event.accountId || event.ownerId || '';
+      const eventProfileId = record?.profileId || event.profileId || '';
+      if (!eventAccountId || eventAccountId !== ownerId || !eventProfileId || eventProfileId !== activeProfileId) return;
+      const identity = record?.id || event.mediaId;
+      const incomingGeneration = Number(event.generation);
+      if (Number.isFinite(incomingGeneration)) {
+        const previousGeneration = downloadGenerationRef.current.get(identity);
+        if (Number.isFinite(previousGeneration) && incomingGeneration < previousGeneration) return;
+        downloadGenerationRef.current.set(identity, incomingGeneration);
+      }
 
       if (event.status === 'cancelled') {
         setData((current) => {
-          const existing = (current.downloads || []).find((download) => download.mediaId === event.mediaId);
+          const existing = (current.downloads || []).find((download) => (
+            download.mediaId === event.mediaId
+            && download.profileId === eventProfileId
+          ));
           if (!existing) return current;
           return {
             ...current,
@@ -86,8 +147,9 @@ export function useUserData() {
 
       setData((current) => {
         const existing = (current.downloads || []).find((download) => (
-          (record?.id && download.id === record.id) ||
-          (event.mediaId && download.mediaId === event.mediaId)
+          (record?.id && download.id === record.id && download.profileId === eventProfileId) ||
+          (event.mediaId && download.mediaId === event.mediaId && download.profileId === eventProfileId
+            && (!event.sourceId || !download.sourceId || download.sourceId === event.sourceId))
         ));
 
         const nextRecord = {
@@ -95,10 +157,41 @@ export function useUserData() {
           ...(record || {}),
           id: record?.id || existing?.id || `download-${event.mediaId || Date.now()}`,
           mediaId: record?.mediaId || event.mediaId || existing?.mediaId || '',
+          accountId: record?.accountId || event.accountId || event.ownerId || existing?.accountId || ownerId,
+          profileId: record?.profileId || event.profileId || existing?.profileId || '',
+          sourceId: record?.sourceId || event.sourceId || existing?.sourceId || '',
           status: record?.status || (event.status === 'completed' ? 'downloaded' : event.status) || existing?.status || 'downloading',
           storagePath: record?.storagePath || existing?.storagePath || '',
           fileSize: record?.fileSize || event.bytesDownloaded || existing?.fileSize || 0,
-          percent: Number.isFinite(record?.percent)
+          bytesDownloaded: Number.isFinite(record?.bytesDownloaded)
+            ? record.bytesDownloaded
+            : Number.isFinite(event.bytesDownloaded)
+              ? event.bytesDownloaded
+              : existing?.bytesDownloaded || 0,
+          totalBytes: Number.isFinite(record?.totalBytes)
+            ? record.totalBytes
+            : Number.isFinite(event.totalBytes)
+              ? event.totalBytes
+              : existing?.totalBytes || 0,
+          error: record?.error || event.error || (event.status === 'failed' ? existing?.error || 'Download failed.' : existing?.error || ''),
+          speedBytesPerSecond: Number.isFinite(record?.speedBytesPerSecond)
+            ? record.speedBytesPerSecond
+            : Number.isFinite(event.speedBytesPerSecond)
+              ? event.speedBytesPerSecond
+              : existing?.speedBytesPerSecond || 0,
+          downloadSpeedBytesPerSecond: Number.isFinite(record?.downloadSpeedBytesPerSecond)
+            ? record.downloadSpeedBytesPerSecond
+            : Number.isFinite(event.downloadSpeedBytesPerSecond)
+              ? event.downloadSpeedBytesPerSecond
+              : existing?.downloadSpeedBytesPerSecond || 0,
+          etaSeconds: Number.isFinite(record?.etaSeconds)
+            ? record.etaSeconds
+            : Number.isFinite(event.etaSeconds)
+              ? event.etaSeconds
+              : existing?.etaSeconds || null,
+          percent: record && Object.prototype.hasOwnProperty.call(record, 'percent') && record.percent == null
+            ? null
+            : Number.isFinite(record?.percent)
             ? record.percent
             : Number.isFinite(event.percent)
               ? event.percent
@@ -112,15 +205,15 @@ export function useUserData() {
         };
       });
     });
-  }, []);
+  }, [ownerId, activeProfileId]);
 
   const persist = useCallback(async (updater) => {
     setData((current) => {
       const next = typeof updater === 'function' ? updater(current) : updater;
-      saveUserData(next).catch(console.error);
+      saveUserData(next, ownerId).catch(console.error);
       return next;
     });
-  }, []);
+  }, [ownerId]);
 
   const persistFavorites = useCallback((favorites, startedAt, sequence) => {
     if (favoritePersistTimerRef.current) {
@@ -128,7 +221,7 @@ export function useUserData() {
     }
 
     favoritePersistTimerRef.current = window.setTimeout(() => {
-      saveFavoritesData(favorites)
+      saveFavoritesData(favorites, ownerId)
         .then(() => {
           const elapsedMs = Math.round(getNow() - startedAt);
           console.info('FAVORITE_PERSISTED', {
@@ -146,7 +239,7 @@ export function useUserData() {
           console.error('FAVORITE_PERSIST_FAILED', error);
         });
     }, 120);
-  }, []);
+  }, [ownerId]);
 
   useEffect(() => () => {
     if (favoritePersistTimerRef.current) {
@@ -168,7 +261,10 @@ export function useUserData() {
       });
 
       setData((current) => {
-        const favorites = toggleFavorite(current.favorites, item);
+        const profileId = current.settings?.activeProfileId || 'default';
+        const scoped = scopeCollection(current.favorites, profileId);
+        const nextScoped = toggleFavorite(scoped, withProfile(item, profileId)).map((entry) => withProfile(entry, profileId));
+        const favorites = [...nextScoped, ...(current.favorites || []).filter((entry) => (entry.profileId || 'default') !== profileId)];
         console.info('FAVORITE_STATE_UPDATED', {
           count: favorites.length,
           elapsedMs: Math.round(getNow() - startedAt),
@@ -195,9 +291,9 @@ export function useUserData() {
       window.clearTimeout(historyPersistTimerRef.current);
     }
     historyPersistTimerRef.current = window.setTimeout(() => {
-      saveHistoryData(history).catch(console.error);
+      saveHistoryData(history, ownerId).catch(console.error);
     }, 400);
-  }, []);
+  }, [ownerId]);
 
   useEffect(() => () => {
     if (historyPersistTimerRef.current) {
@@ -208,7 +304,10 @@ export function useUserData() {
   const saveProgress = useCallback(
     (item, progressSeconds, durationSeconds) => {
       setData((current) => {
-        const history = upsertHistory(current.history, item, progressSeconds, durationSeconds);
+        const profileId = current.settings?.activeProfileId || 'default';
+        const scoped = scopeCollection(current.history, profileId);
+        const nextScoped = upsertHistory(scoped, withProfile(item, profileId), progressSeconds, durationSeconds).map((entry) => withProfile(entry, profileId));
+        const history = [...nextScoped, ...(current.history || []).filter((entry) => (entry.profileId || 'default') !== profileId)];
         scheduleHistoryPersist(history);
         return { ...current, history };
       });
@@ -219,7 +318,8 @@ export function useUserData() {
   const removeHistoryEntry = useCallback(
     (itemId) => {
       setData((current) => {
-        const history = removeHistoryItem(current.history, itemId);
+        const profileId = current.settings?.activeProfileId || 'default';
+        const history = [...removeHistoryItem(scopeCollection(current.history, profileId), itemId), ...(current.history || []).filter((entry) => (entry.profileId || 'default') !== profileId)];
         scheduleHistoryPersist(history);
         return { ...current, history };
       });
@@ -229,12 +329,13 @@ export function useUserData() {
 
   const addDownloadRecord = useCallback(
     (record) => {
+      const profileId = record?.profileId || data.settings?.activeProfileId || 'default';
       persist((current) => ({
         ...current,
-        downloads: upsertDownload(current.downloads, record),
+        downloads: upsertDownload(current.downloads, { ...record, accountId: ownerId, ownerId, profileId }),
       }));
     },
-    [persist],
+    [data.settings?.activeProfileId, ownerId, persist],
   );
 
   const removeDownloadRecord = useCallback(
@@ -250,11 +351,13 @@ export function useUserData() {
   const addPlaylist = useCallback(
     (playlist) => {
       setData((current) => {
+        const profileId = current.settings?.activeProfileId || 'default';
         const next = {
           ...current,
           playlists: [
             {
               id: playlist.id || `playlist-${Date.now()}`,
+              profileId,
               updatedAt: new Date().toISOString(),
               autoUpdate: true,
               ...playlist,
@@ -262,11 +365,11 @@ export function useUserData() {
             ...current.playlists,
           ],
         };
-        savePlaylistsData(next).catch(console.error);
+        savePlaylistsData(next, ownerId).catch(console.error);
         return next;
       });
     },
-    [],
+    [ownerId],
   );
 
   const updatePlaylist = useCallback(
@@ -280,52 +383,73 @@ export function useUserData() {
           };
           if (!persistenceStarted) {
             persistenceStarted = true;
-            savePlaylistsData(next).then(resolve, reject);
+            savePlaylistsData(next, ownerId).then(resolve, reject);
           }
           return next;
         });
       });
     },
-    [],
+    [ownerId],
   );
 
   const removePlaylist = useCallback(
     (playlistId) => {
       setData((current) => {
         const next = removePlaylistFromUserData(current, playlistId);
-        savePlaylistsData(next).catch(console.error);
+        savePlaylistsData(next, ownerId).catch(console.error);
         return next;
       });
     },
-    [],
+    [ownerId],
   );
 
   const updateSettings = useCallback(
     (settings) => {
+      const requestedProfileId = settings?.activeProfileId;
+      if (requestedProfileId && typeof window !== 'undefined') window.dispatchEvent(new window.CustomEvent('nexora-profile-switch', { detail: { profileId: requestedProfileId } }));
       // Settings changes (theme, display mode, etc.) must feel instant, so this
       // updates React state directly and persists via a dedicated lightweight
       // IPC path instead of `persist`, which would re-serialize every playlist
       // item on disk for a change that never touches playlists.
-      setData((current) => ({
-        ...current,
-        settings: {
-          ...current.settings,
-          ...settings,
-        },
-      }));
-      saveSettingsData(settings).catch(console.error);
+      setData((current) => {
+        const currentProfileId = current.settings?.activeProfileId || 'default';
+        const nextProfileId = requestedProfileId || currentProfileId;
+        let nextSettings = { ...current.settings, ...settings, activeProfileId: nextProfileId };
+        const profilePreferences = { ...(current.settings?.profilePreferences || {}) };
+        const preferencePatch = Object.fromEntries(PROFILE_SETTING_KEYS.filter((key) => Object.hasOwn(settings || {}, key)).map((key) => [key, settings[key]]));
+        if (Object.keys(preferencePatch).length) profilePreferences[currentProfileId] = { ...(profilePreferences[currentProfileId] || {}), ...preferencePatch };
+        nextSettings = { ...nextSettings, profilePreferences };
+        if (Array.isArray(settings?.profiles)) {
+          const existingIds = new Set((current.settings?.profiles || []).map((profile) => profile.profileId));
+          const nextIds = new Set(settings.profiles.map((profile) => profile.profileId));
+          const removedIds = [...existingIds].filter((id) => id !== 'default' && !nextIds.has(id));
+          let nextData = { ...current, settings: nextSettings };
+          for (const removedId of removedIds) nextData = removeProfileData({ ...nextData, ...nextSettings }, removedId);
+          if (!nextIds.has(nextProfileId)) nextSettings = { ...nextSettings, activeProfileId: 'default' };
+          nextData.settings = getProfileSettings(nextSettings, nextSettings.activeProfileId);
+          if (removedIds.length) {
+            saveFavoritesData(nextData.favorites, ownerId).catch(console.error);
+            saveHistoryData(nextData.history, ownerId).catch(console.error);
+          }
+          saveSettingsData(nextData.settings, ownerId).catch(console.error);
+          return nextData;
+        }
+        return { ...current, settings: getProfileSettings(nextSettings, nextProfileId) };
+      });
+      if (!Array.isArray(settings?.profiles)) saveSettingsData(settings, ownerId).catch(console.error);
     },
-    [],
+    [ownerId],
   );
 
   return {
+    ownerId,
     data,
     loading,
     loadProgress,
-    favorites: data.favorites,
-    history: data.history,
-    downloads: data.downloads || [],
-    playlists: data.playlists,
+    favorites: scopedFavorites,
+    history: scopedHistory,
+    downloads: scopedDownloads,
+    playlists: scopedPlaylists,
     settings: data.settings,
     toggleFavoriteItem,
     saveProgress,

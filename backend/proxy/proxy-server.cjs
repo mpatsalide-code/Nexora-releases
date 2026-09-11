@@ -80,9 +80,10 @@ function getMediaContentType(targetUrl) {
   }
 }
 
-function getMediaHeaderOverrides(targetUrl, upstreamHeaders = {}) {
+function getMediaHeaderOverrides(targetUrl, upstreamHeaders = {}, bodyPreview = '') {
   const inferredType = getMediaContentType(targetUrl);
   const overrides = {};
+  if (bodyPreview.trimStart().startsWith('#EXTM3U')) overrides['Content-Type'] = 'application/vnd.apple.mpegurl';
   if (!inferredType) return overrides;
 
   const contentType = String(upstreamHeaders['content-type'] || '').split(';')[0].trim().toLowerCase();
@@ -280,7 +281,7 @@ function proxyRequest(req, res, targetUrl, redirectCount = 0) {
 
         if (!req.rewriteManifest || !isManifestResponse(parsed.toString(), upstreamRes.headers, preview)) {
           logProxyDelivery(req, upstreamRes, parsed.toString(), redirectCount, 'buffered');
-          res.writeHead(upstreamRes.statusCode || 200, getResponseHeaders(upstreamRes.headers, getMediaHeaderOverrides(parsed.toString(), upstreamRes.headers)));
+          res.writeHead(upstreamRes.statusCode || 200, getResponseHeaders(upstreamRes.headers, getMediaHeaderOverrides(parsed.toString(), upstreamRes.headers, preview)));
           res.end(body);
           return;
         }
@@ -290,7 +291,7 @@ function proxyRequest(req, res, targetUrl, redirectCount = 0) {
         res.writeHead(
           upstreamRes.statusCode || 200,
           getResponseHeaders(upstreamRes.headers, {
-            'Content-Type': upstreamRes.headers['content-type'] || 'application/vnd.apple.mpegurl; charset=utf-8',
+            'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
             'Content-Length': Buffer.byteLength(rewritten),
             'Cache-Control': 'no-store',
           }),

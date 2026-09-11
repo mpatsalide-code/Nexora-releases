@@ -1,6 +1,6 @@
 {
   "name": "nexora",
-  "version": "0.1.20-beta.5-manual.5",
+  "version": "0.1.20-beta.5-manual.7",
   "description": "Nexora desktop media player.",
   "main": "electron/main.cjs",
   "author": "Nexora",
@@ -121,7 +121,7 @@
       "node_modules/ffmpeg-static/**"
     ],
     "mac": {
-      "icon": "build-resources/nexora-app-icon-master.png",
+      "icon": "build-resources/icon.icns",
       "category": "public.app-category.entertainment",
       "artifactName": "${productName}-${version}-mac-${arch}.${ext}",
       "hardenedRuntime": true,

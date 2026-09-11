@@ -14,15 +14,22 @@ import {
   Trash2,
   UploadCloud,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { fetchM3uPlaylist, getPlaylistSourceSummary, importM3uText } from '../services/playlistService.js';
-import { describeXtreamImportWarning, extractXtreamCredentialsFromUrl, fetchXtreamPlaylist, testXtreamConnection } from '../services/xtreamService.js';
+import { extractXtreamCredentialsFromUrl, testXtreamConnection } from '../services/xtreamService.js';
 import AnimatedPlaylistUpload from './AnimatedPlaylistUpload.jsx';
 
 const IMPORT_TABS = [
   { id: 'url', label: 'URL', Icon: Link },
   { id: 'file', label: 'File', Icon: FileText },
   { id: 'xtream', label: 'Xtream', Icon: KeyRound },
+];
+const IMPORT_MOVIE_FACTS = [
+  'The word “movie” comes from “moving picture.”',
+  'Many movie sound effects are made with everyday objects in a recording studio.',
+  'The clapperboard helps synchronize picture and sound during filming.',
+  'Film editors shape a scene by choosing when not to cut.',
+  'Movie credits reveal hundreds of crafts behind one scene.',
 ];
 
 function formatSyncedAgo(updatedAt) {
@@ -95,6 +102,8 @@ function readFileAsText(file) {
 }
 
 export default function SourceManager({
+  user,
+  activeProfileId = 'default',
   playlists = [],
   onImportPlaylist,
   onReloadPlaylist,
@@ -115,6 +124,53 @@ export default function SourceManager({
   const [status, setStatus] = useState('');
   const [busyMode, setBusyMode] = useState('');
   const [reloadingId, setReloadingId] = useState('');
+  const [catalogManifests, setCatalogManifests] = useState(() => new Map());
+  const [importFact, setImportFact] = useState(() => IMPORT_MOVIE_FACTS[Math.floor(Math.random() * IMPORT_MOVIE_FACTS.length)]);
+
+  // Source forms are profile-owned UI state. Clear them immediately when the
+  // active profile changes so a URL typed for one profile cannot appear in
+  // another profile's settings screen.
+  useEffect(() => {
+    setM3uUrl('');
+    setM3uText('');
+    setXtream({ name: '', serverUrl: '', username: '', password: '', streamFormat: 'ts' });
+    setStatus('');
+    setBusyMode('');
+  }, [activeProfileId]);
+
+  const manifestIdentity = (playlist) => ({
+    accountId: user?.id || 'anonymous',
+    profileId: playlist?.profileId || activeProfileId || 'default',
+    playlistId: playlist?.id,
+  });
+  async function loadManifest(playlist) {
+    if (playlist?.sourceType !== 'xtream' || !playlist.id || !window.nexora?.catalog?.getManifest) return null;
+    const manifest = await window.nexora.catalog.getManifest(manifestIdentity(playlist));
+    setCatalogManifests((current) => { const next = new Map(current); if (manifest) next.set(playlist.id, manifest); else next.delete(playlist.id); return next; });
+    return manifest;
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const entries = await Promise.all(playlists.filter((playlist) => playlist.sourceType === 'xtream').map(async (playlist) => [playlist.id, await window.nexora?.catalog?.getManifest?.(manifestIdentity(playlist))]));
+      if (cancelled) return;
+      setCatalogManifests(new Map(entries.filter(([, manifest]) => manifest)));
+    })();
+    return () => { cancelled = true; };
+  }, [playlists, user?.id, activeProfileId]);
+
+  async function refreshXtreamCatalog(credentials, name) {
+    if (!window.nexora?.catalog?.refresh) throw new Error('Catalog refresh is unavailable in this build.');
+    const playlistId = `playlist-${Date.now()}`;
+    const manifest = await window.nexora.catalog.refresh({
+      accountId: user?.id || 'anonymous',
+      profileId: activeProfileId || 'default',
+      playlistId,
+      credentials,
+    });
+    return { playlistId, manifest, name };
+  }
 
   function updateXtreamField(field, value) {
     setXtream((current) => {
@@ -152,20 +208,21 @@ export default function SourceManager({
           streamFormat: getStreamFormatFromUrl(normalizedUrl),
         };
         setStatus('Detected Xtream playlist URL. Loading provider catalog like IPTVnator...');
-        const items = await fetchXtreamPlaylist(xtreamImport, playlistName);
+        const { playlistId, manifest } = await refreshXtreamCatalog(xtreamImport, playlistName);
+        setCatalogManifests((current) => new Map(current).set(playlistId, manifest));
+        const itemCount = Object.values(manifest?.counts || {}).reduce((sum, count) => sum + count, 0);
         onImportPlaylist({
+          id: playlistId,
           name: playlistName,
           sourceType: 'xtream',
           sourceUrl: xtreamCredentials.serverUrl,
           xtream: xtreamImport,
           autoUpdate: false,
-          itemCount: items.length,
-          items,
-          accountInfo: items.importInfo?.account || null,
+          itemCount,
+          items: [],
         });
         setM3uUrl('');
-        const importWarning = describeXtreamImportWarning(items.importInfo?.failedCategories);
-        setStatus(importWarning || `Imported ${items.length} Xtream entries.`);
+        setStatus(`Imported ${itemCount} Xtream entries.`);
         return;
       }
 
@@ -261,8 +318,10 @@ export default function SourceManager({
     setStatus('Loading Xtream catalog...');
     try {
       const playlistName = xtream.name.trim() || getDefaultXtreamName(xtream.serverUrl);
-      const items = await fetchXtreamPlaylist(xtream, playlistName);
+      const { playlistId, manifest } = await refreshXtreamCatalog(xtream, playlistName);
+      const itemCount = Object.values(manifest?.counts || {}).reduce((sum, count) => sum + count, 0);
       onImportPlaylist({
+        id: playlistId,
         name: playlistName,
         sourceType: 'xtream',
         sourceUrl: xtream.serverUrl,
@@ -273,13 +332,11 @@ export default function SourceManager({
           streamFormat: xtream.streamFormat || 'ts',
         },
         autoUpdate: false,
-        itemCount: items.length,
-        items,
-        accountInfo: items.importInfo?.account || null,
+        itemCount,
+        items: [],
       });
       setXtream({ name: '', serverUrl: '', username: '', password: '', streamFormat: 'ts' });
-      const importWarning = describeXtreamImportWarning(items.importInfo?.failedCategories);
-      setStatus(importWarning || `Imported ${items.length} Xtream entries.`);
+      setStatus(`Imported ${itemCount} Xtream entries.`);
     } catch (error) {
       setStatus(error.message);
     } finally {
@@ -292,6 +349,7 @@ export default function SourceManager({
     setStatus(`Reloading ${playlist.name}...`);
     try {
       const count = await onReloadPlaylist(playlist);
+      await loadManifest(playlist);
       setStatus(`Reloaded ${playlist.name}. Imported ${count} entries with updated metadata.`);
     } catch (error) {
       setStatus(error.message);
@@ -314,9 +372,32 @@ export default function SourceManager({
   }
 
   const busy = Boolean(busyMode);
+  useEffect(() => {
+    if (!busy) return undefined;
+    setImportFact(IMPORT_MOVIE_FACTS[Math.floor(Math.random() * IMPORT_MOVIE_FACTS.length)]);
+    const timer = window.setInterval(() => {
+      setImportFact((current) => {
+        const choices = IMPORT_MOVIE_FACTS.filter((fact) => fact !== current);
+        return choices[Math.floor(Math.random() * choices.length)] || current;
+      });
+    }, 3600);
+    return () => window.clearInterval(timer);
+  }, [busy]);
   const sourceSummaries = useMemo(
-    () => new Map(playlists.map((playlist) => [playlist.id, getPlaylistSourceSummary(playlist)])),
-    [playlists],
+    () => new Map(playlists.map((playlist) => {
+      const summary = getPlaylistSourceSummary(playlist);
+      const manifest = catalogManifests.get(playlist.id);
+      if (playlist.sourceType !== 'xtream' || !manifest) return [playlist.id, summary];
+      const counts = { live: Number(manifest.counts?.live || 0), movie: Number(manifest.counts?.movie || 0), series: Number(manifest.counts?.series || 0) };
+      counts.total = counts.live + counts.movie + counts.series;
+      const epg = counts.live === 0
+        ? { state: 'not-applicable', label: 'No live channels', detail: 'This source does not currently contain Live TV channels.' }
+        : summary.epg.state === 'not-applicable'
+          ? { state: 'on-demand', label: 'EPG available on demand', detail: 'Programme data is requested through the existing Xtream guide cache when a channel is selected.' }
+          : summary.epg;
+      return [playlist.id, { ...summary, counts, connection: { state: counts.total > 0 ? 'connected' : 'empty', label: counts.total > 0 ? 'Catalog loaded' : 'No catalog loaded' }, epg }];
+    })),
+    [playlists, catalogManifests],
   );
   const connectedItemCount = useMemo(
     () => playlists.reduce((total, playlist) => total + (sourceSummaries.get(playlist.id)?.counts.total || 0), 0),
@@ -560,6 +641,20 @@ export default function SourceManager({
         </div>
 
         {status ? <p className="source-status" role="status">{status}</p> : null}
+        {busy ? (
+          <div className="source-import-progress-overlay" role="status" aria-live="polite">
+            <div className="source-import-progress-card">
+              <div className="source-import-progress-brand"><img src="./assets/logos/nexora-symbol-transparent.png" alt="Nexora" /></div>
+              <div className="source-import-progress-copy">
+                <strong>{busyMode === 'xtream' ? 'Loading provider catalog' : busyMode === 'url' ? 'Loading playlist' : busyMode === 'file' ? 'Reading playlist file' : 'Parsing playlist'}</strong>
+                <span>{status || 'Preparing your source…'}</span>
+              </div>
+              <div className="source-import-progress-percent" aria-label="Import progress">Loading</div>
+              <div className="source-import-progress-bar" role="progressbar" aria-label="Playlist import progress" aria-valuetext="Loading; exact progress unavailable" aria-valuemin="0" aria-valuemax="100"><span /></div>
+              <p className="source-import-progress-fact" aria-live="polite">{importFact}</p>
+            </div>
+          </div>
+        ) : null}
       </section>
     </motion.section>
   );

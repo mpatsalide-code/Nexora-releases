@@ -4,6 +4,7 @@ import {
   classifyPlaybackHealth,
   firstValidDuration,
   getEpisodeProgressPercent,
+  getEpisodeSeasonNumber,
   getMediaDuration,
   getImmediateControlFeedback,
   getPlayerControlAvailability,
@@ -23,8 +24,9 @@ test('Series Player season numbers are unique and ordered', () => {
     { seasonNumber: 1 },
     { seasonNumber: 2 },
     { seasonNumber: 3 },
-    {},
-  ]), [1, 2, 3]);
+    { seasonNumber: 0 },
+  ]), [0, 1, 2, 3]);
+  assert.equal(getEpisodeSeasonNumber({ seasonNumber: 0 }), 0);
 });
 
 test('Playback recovery suppresses terminal error UI until fallback paths finish', () => {

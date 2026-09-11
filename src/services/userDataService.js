@@ -1,4 +1,5 @@
 const STORAGE_KEY = 'nexora:user-data';
+const ACCOUNT_DATA_KEY = 'accounts';
 const ACTIVE_NEXORA_PLUS_STATES = new Set(['active', 'trialing', 'paid', 'valid']);
 const PIN_HASH_PREFIX = 'nexora-parental-pin-v1';
 
@@ -193,6 +194,9 @@ const COMPACT_METADATA_FIELDS = [
   'xtreamType',
   'xtreamId',
   'xtreamEpisodeId',
+  'providerSeriesId',
+  'providerEpisodeId',
+  'xtreamSeriesId',
   'categoryId',
   'genre',
   'groupTitle',
@@ -238,6 +242,9 @@ const COMPACT_XTREAM_METADATA_FIELDS = [
   'xtreamType',
   'xtreamId',
   'xtreamEpisodeId',
+  'providerSeriesId',
+  'providerEpisodeId',
+  'xtreamSeriesId',
   'groupTitle',
   'genre',
   'extension',
@@ -304,6 +311,12 @@ function hydrateMediaItem(playlist, item) {
   const xtream = playlist.sourceType === 'xtream' ? normalizeXtreamRef(playlist.xtream) : null;
   const isXtreamItem = item.metadata?.sourceType === 'xtream' || item.metadata?.xtreamType || item.metadata?.xtreamId;
   if (!xtream || !isXtreamItem) return item;
+
+  // Cached catalogs have already been hydrated on their first import. Avoid
+  // spreading every item again on each startup; for a 280k-item playlist that
+  // second object graph alone can consume hundreds of megabytes before the
+  // grouping worker even receives its input.
+  if (item.streamUrl && item.metadata?.sourceType === 'xtream' && 'userAgent' in item) return item;
 
   const groupTitle = item.metadata?.groupTitle || item.subtitle || mediaCategoryForType(item.type);
   const metadata = {
@@ -518,57 +531,81 @@ function compactMediaItem(item, playlist = null) {
   return compact;
 }
 
-export async function loadUserData(onProgress) {
-  onProgress?.({ stage: 'fetching', loaded: 0, total: 0 });
-  if (window.nexora?.cacheGet) {
-    const cache = await window.nexora.cacheGet();
-    return normalizeCacheAsync(cache, onProgress);
-  }
-
-  try {
-    return await normalizeCacheAsync(JSON.parse(localStorage.getItem(STORAGE_KEY)), onProgress);
-  } catch {
-    return defaultUserData;
-  }
+function accountNamespace(ownerId) {
+  const normalized = String(ownerId || '').trim();
+  return normalized ? `account:${normalized}` : 'account:anonymous';
 }
 
-export async function saveUserData(nextData) {
-  const normalized = sanitizeForDisk(nextData);
+async function readRawCache() {
+  if (window.nexora?.cacheGetUserData) return window.nexora.cacheGetUserData();
+  if (window.nexora?.cacheGet) return window.nexora.cacheGet();
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch { return {}; }
+}
 
-  if (window.nexora?.cacheSet) {
-    return window.nexora.cacheSet(normalized);
+async function readScopedCache(ownerId) {
+  const raw = await readRawCache();
+  const key = accountNamespace(ownerId);
+  if (raw?.[ACCOUNT_DATA_KEY] && Object.prototype.hasOwnProperty.call(raw[ACCOUNT_DATA_KEY], key)) {
+    // Keep this read raw. loadUserData performs the single hydration pass;
+    // normalizing here as well doubled every playlist item before the catalog
+    // worker even started, which could exhaust Electron's renderer heap.
+    return raw[ACCOUNT_DATA_KEY][key];
   }
+  // One-time, non-destructive migration of the old global cache. It is
+  // associated only with the first authenticated owner and never copied into
+  // later profiles/accounts.
+  return raw;
+}
 
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+async function writeScopedCache(ownerId, nextData, rawCache = null) {
+  const raw = rawCache || await readRawCache();
+  const accounts = { ...(raw?.[ACCOUNT_DATA_KEY] || {}) };
+  accounts[accountNamespace(ownerId)] = sanitizeForDisk(nextData);
+  const payload = { [ACCOUNT_DATA_KEY]: accounts };
+  if (window.nexora?.cacheSet) return window.nexora.cacheSet(payload);
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  return nextData;
+}
+
+export async function loadUserData(onProgress, ownerId = '') {
+  onProgress?.({ stage: 'fetching', loaded: 0, total: 0 });
+  // Read the cache once. A second cacheGet after hydration would clone the
+  // entire catalog again while the hydrated graph is still strongly held.
+  const raw = await readRawCache();
+  const key = accountNamespace(ownerId);
+  const hasScopedAccount = Boolean(raw?.[ACCOUNT_DATA_KEY] && Object.prototype.hasOwnProperty.call(raw[ACCOUNT_DATA_KEY], key));
+  const cache = hasScopedAccount ? raw[ACCOUNT_DATA_KEY][key] : raw;
+  const normalized = await normalizeCacheAsync(cache, onProgress);
+  if (window.nexora?.catalogGetSummaries) {
+    const summaries = await window.nexora.catalogGetSummaries();
+    const byPlaylist = new Map((Array.isArray(summaries) ? summaries : []).map((entry) => [entry.playlistId, entry.items || []]));
+    normalized.playlists = normalized.playlists.map((playlist) => ({
+      ...playlist,
+      items: byPlaylist.get(playlist.id) || [],
+    }));
+  }
+  if (ownerId && !hasScopedAccount && (normalized.playlists?.length || normalized.favorites?.length || normalized.history?.length || normalized.settings)) {
+    await writeScopedCache(ownerId, normalized, raw);
+  }
   return normalized;
+}
+
+export async function saveUserData(nextData, ownerId = '') {
+  return writeScopedCache(ownerId, nextData);
 }
 
 // Catalog/source mutations have their own Electron channel so a refresh does
 // not sanitize, clone, and return the entire cache multiple times in the
 // renderer. The main process still validates and compacts the catalog before
 // its atomic encrypted write. Browser-only fallback preserves the old path.
-export async function savePlaylistsData(nextData) {
+export async function savePlaylistsData(nextData, ownerId = '') {
   const playlists = Array.isArray(nextData?.playlists) ? nextData.playlists : [];
-
-  if (window.nexora?.cacheSetPlaylists) {
-    return window.nexora.cacheSetPlaylists(playlists);
-  }
-
-  return saveUserData(nextData);
+  const current = await readScopedCache(ownerId);
+  return writeScopedCache(ownerId, { ...current, ...nextData, playlists });
 }
 
-export async function saveSettingsData(settings) {
-  if (window.nexora?.cacheSetSettings) {
-    return window.nexora.cacheSetSettings(settings);
-  }
-
-  let current = defaultUserData;
-  try {
-    current = normalizeCache(JSON.parse(localStorage.getItem(STORAGE_KEY)));
-  } catch {
-    current = defaultUserData;
-  }
-
+export async function saveSettingsData(settings, ownerId = '') {
+  const current = await readScopedCache(ownerId);
   const next = {
     ...current,
     settings: {
@@ -576,35 +613,19 @@ export async function saveSettingsData(settings) {
       ...settings,
     },
   };
-  const normalized = sanitizeForDisk(next);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
-  return normalized.settings;
+  await writeScopedCache(ownerId, next);
+  return next.settings;
 }
 
-export async function saveFavoritesData(favorites) {
+export async function saveFavoritesData(favorites, ownerId = '') {
   const normalizedFavorites = normalizeFavorites(favorites).map((favorite) => ({
     ...compactMediaItem(favorite),
     favoriteKey: getFavoriteKey(favorite),
     savedAt: favorite.savedAt || new Date().toISOString(),
   }));
 
-  if (window.nexora?.cacheSetFavorites) {
-    return window.nexora.cacheSetFavorites(normalizedFavorites);
-  }
-
-  let current = defaultUserData;
-  try {
-    current = normalizeCache(JSON.parse(localStorage.getItem(STORAGE_KEY)));
-  } catch {
-    current = defaultUserData;
-  }
-
-  const next = {
-    ...current,
-    favorites: normalizedFavorites,
-  };
-  const normalized = sanitizeForDisk(next);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+  const current = await readScopedCache(ownerId);
+  await writeScopedCache(ownerId, { ...current, favorites: normalizedFavorites });
   return normalizedFavorites;
 }
 
@@ -615,26 +636,11 @@ export async function saveFavoritesData(favorites) {
 // renderer thread. That whole-catalog serialization — previously run on every
 // 5s progress autosave and every Continue Watching removal — was the cause of
 // periodic multi-second UI freezes during playback.
-export async function saveHistoryData(history) {
+export async function saveHistoryData(history, ownerId = '') {
   const normalizedHistory = normalizeHistory(history);
 
-  if (window.nexora?.cacheSetHistory) {
-    return window.nexora.cacheSetHistory(normalizedHistory);
-  }
-
-  let current = defaultUserData;
-  try {
-    current = normalizeCache(JSON.parse(localStorage.getItem(STORAGE_KEY)));
-  } catch {
-    current = defaultUserData;
-  }
-
-  const next = {
-    ...current,
-    history: normalizedHistory,
-  };
-  const normalized = sanitizeForDisk(next);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+  const current = await readScopedCache(ownerId);
+  await writeScopedCache(ownerId, { ...current, history: normalizedHistory });
   return normalizedHistory;
 }
 

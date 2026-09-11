@@ -27,7 +27,19 @@ async function fetchBestSubscriptionRow(userId) {
   if (isSubscriptionRowActive(liveRow)) return liveRow;
   const sandboxRow = await fetchLatestSubscriptionRow(userId, 'sandbox');
   if (isSubscriptionRowActive(sandboxRow)) return sandboxRow;
-  return liveRow || sandboxRow || null;
+  const paidRow = liveRow || sandboxRow || null;
+  const { data: manualRows, error } = await supabase
+    .from('manual_premium_entitlements')
+    .select('id, plan_id, starts_at, expires_at, status')
+    .eq('user_id', userId)
+    .eq('status', 'active')
+    .order('created_at', { ascending: false })
+    .limit(10);
+  if (error && error.code !== '42P01') throw error;
+  const now = Date.now();
+  const manualRow = (manualRows || []).find((row) => Date.parse(row.starts_at) <= now && (!row.expires_at || Date.parse(row.expires_at) > now));
+  if (!paidRow && manualRow) return { ...manualRow, environment: 'manual', current_period_end: manualRow.expires_at, manual: true };
+  return paidRow || (manualRow ? { ...manualRow, environment: 'manual', current_period_end: manualRow.expires_at, manual: true } : null);
 }
 
 const MIN_SYNC_INTERVAL_MS = 30_000;

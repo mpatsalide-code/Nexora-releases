@@ -4,24 +4,13 @@ import { memo, useEffect, useMemo, useState } from 'react';
 import { getCachedAssetUrl, isAssetUrlFailed, markAssetUrlFailed, proxifyAssetUrl } from '../services/proxyClient.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
 import { hasActiveNexoraPlusPackage } from '../services/userDataService.js';
+import { scheduleDownload } from '../services/downloadManager.js';
+import { formatDownloadBytes, formatDownloadTransfer, resolveDownloadProgress } from '../services/downloadProgressModel.js';
 
 const INITIAL_VISIBLE_COUNT = 80;
 const VISIBLE_BATCH_SIZE = 50;
 const COMPLETE_STATUSES = new Set(['downloaded', 'completed']);
 const ACTIVE_STATUSES = new Set(['downloading', 'resuming']);
-
-function formatBytes(value) {
-  const bytes = Number(value || 0);
-  if (!Number.isFinite(bytes) || bytes <= 0) return '';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let size = bytes;
-  let unitIndex = 0;
-  while (size >= 1024 && unitIndex < units.length - 1) {
-    size /= 1024;
-    unitIndex += 1;
-  }
-  return `${size.toFixed(size >= 10 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
-}
 
 function formatDuration(download) {
   const seconds = Number(download?.durationSeconds || download?.duration || download?.metadata?.durationSeconds || 0);
@@ -31,6 +20,15 @@ function formatDuration(download) {
   const remainder = minutes % 60;
   if (!hours) return `${minutes}m`;
   return `${hours}h${remainder ? ` ${remainder}m` : ''}`;
+}
+
+function formatRemaining(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return '';
+  const minutes = Math.floor(value / 60);
+  const remainder = Math.round(value % 60);
+  if (!minutes) return `${remainder}s left`;
+  return `${minutes}m${remainder ? ` ${remainder}s` : ''} left`;
 }
 
 function getDownloadTitle(download) {
@@ -52,16 +50,10 @@ function getDownloadMetadata(download) {
   if (download?.language) values.push(download.language);
   else if (download?.version) values.push(download.version);
   const duration = formatDuration(download);
-  const fileSize = formatBytes(download?.fileSize);
+  const fileSize = Number(download?.fileSize || 0) > 0 ? formatDownloadBytes(download.fileSize) : '';
   if (duration) values.push(duration);
   if (fileSize) values.push(fileSize);
   return values.join(' · ');
-}
-
-function getProgress(download) {
-  const status = String(download?.status || 'downloaded').toLowerCase();
-  const fallback = COMPLETE_STATUSES.has(status) ? 100 : 0;
-  return Math.max(0, Math.min(100, Number(download?.percent ?? download?.progress ?? fallback) || 0));
 }
 
 function getStatus(download, fileState) {
@@ -71,6 +63,7 @@ function getStatus(download, fileState) {
   }
   if (status === 'failed') return { id: 'failed', label: 'Failed', tone: 'danger' };
   if (status === 'resuming') return { id: 'resuming', label: 'Resuming', tone: 'active' };
+  if (status === 'paused') return { id: 'paused', label: 'Paused', tone: 'warning' };
   if (status === 'downloading') return { id: 'downloading', label: 'Downloading', tone: 'active' };
   if (COMPLETE_STATUSES.has(status)) return { id: 'completed', label: 'Completed', tone: 'complete' };
   return { id: status || 'unavailable', label: 'Unavailable', tone: 'warning' };
@@ -144,13 +137,20 @@ const DownloadArtwork = memo(function DownloadArtwork({ download }) {
   );
 });
 
-const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, onPlay, onRetry, onCancel, onRemove }) {
+const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, onPlay, onRetry, onCancel, onPause, onRemove, onReveal }) {
   const title = getDownloadTitle(download);
   const status = getStatus(download, fileState);
-  const progress = getProgress(download);
+  const progress = resolveDownloadProgress(download);
   const isActive = ACTIVE_STATUSES.has(status.id);
+  const isTransferVisible = isActive || status.id === 'paused';
   const canPlay = status.id === 'completed';
   const canRetry = status.id === 'failed' && Boolean(window.nexora?.retryDownload);
+  const transferText = isTransferVisible ? formatDownloadTransfer(download, formatDownloadBytes) : '';
+  const speed = Number(download?.speedBytesPerSecond || download?.downloadSpeedBytesPerSecond);
+  const speedText = isTransferVisible && speed > 0
+    ? `${formatDownloadBytes(speed)}/s`
+    : '';
+  const etaText = isTransferVisible ? formatRemaining(download?.etaSeconds) : '';
 
   return (
     <article className={`downloads-row is-${status.tone}`}>
@@ -159,8 +159,10 @@ const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, o
       <div className="downloads-row-copy">
         <strong>{title}</strong>
         <span>{getDownloadMetadata(download) || (download.type === 'episode' ? 'Episode' : 'Offline download')}</span>
-        <div className="downloads-progress" role="progressbar" aria-label={`${title}: ${status.label}, ${Math.round(progress)}%`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(progress)}>
-          <i style={{ width: `${progress}%` }} />
+        {status.id === 'failed' && download.error ? <small className="downloads-error-detail" title={download.error}>{download.error}</small> : null}
+        {transferText || speedText || etaText ? <small className="downloads-transfer-meta">{[transferText, speedText, etaText].filter(Boolean).join(' · ')}</small> : null}
+        <div className={`downloads-progress${progress == null ? ' is-indeterminate' : ''}`} role="progressbar" aria-label={`${title}: ${status.label}${progress == null ? ', progress unavailable' : `, ${Math.round(progress)}%`}`} aria-valuemin="0" aria-valuemax="100" {...(progress == null ? {} : { 'aria-valuenow': Math.round(progress) })}>
+          <i style={progress == null ? undefined : { width: `${progress}%` }} />
         </div>
       </div>
 
@@ -169,7 +171,7 @@ const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, o
         <span>{status.label}</span>
       </span>
 
-      <strong className="downloads-percent">{Math.round(progress)}%</strong>
+      <strong className="downloads-percent">{progress == null ? '—' : `${Math.round(progress)}%`}</strong>
 
       <div className="downloads-actions">
         {editMode ? (
@@ -177,17 +179,15 @@ const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, o
             <Trash2 size={15} />
           </button>
         ) : isActive ? (
-          <button type="button" className="downloads-cancel" onClick={() => onCancel(download)} aria-label={`Cancel download of ${title}`}>
-            <X size={15} />
-          </button>
+          <><button type="button" className="downloads-cancel" onClick={() => onPause(download)} aria-label={`Pause download of ${title}`}>Ⅱ</button><button type="button" className="downloads-cancel" onClick={() => onCancel(download)} aria-label={`Cancel download of ${title}`}><X size={15} /></button></>
+        ) : status.id === 'paused' ? (
+          <button type="button" className="downloads-retry" onClick={() => onRetry(download)} aria-label={`Resume download of ${title}`}><RefreshCw size={15} /></button>
         ) : canRetry ? (
           <button type="button" className="downloads-retry" onClick={() => onRetry(download)} aria-label={`Retry download of ${title}`}>
             <RefreshCw size={15} />
           </button>
         ) : (
-          <button type="button" className="downloads-play" onClick={() => onPlay(download)} disabled={!canPlay} aria-label={canPlay ? `Play ${title} offline` : `${title} is unavailable offline`}>
-            <Play size={15} fill="currentColor" />
-          </button>
+          <><button type="button" className="downloads-play" onClick={() => onPlay(download)} disabled={!canPlay} aria-label={canPlay ? `Play ${title} offline` : `${title} is unavailable offline`}><Play size={15} fill="currentColor" /></button>{canPlay && download.storagePath ? <button type="button" className="downloads-play" onClick={() => onReveal(download)} aria-label={`Show ${title} in Finder`}>⌕</button> : null}</>
         )}
       </div>
     </article>
@@ -201,12 +201,14 @@ export default function DownloadsSection({ downloads = [], settings = {}, userId
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
   const [editMode, setEditMode] = useState(false);
   const [actionError, setActionError] = useState('');
+  const revealDownload = (download) => { if (!window.nexora?.revealPath) return; window.nexora.revealPath(download.storagePath).catch(() => setActionError('The download location could not be opened.')); };
   const plusActive = hasActiveNexoraPlusPackage(settings) || isDevPremiumBypassEnabled();
 
   const sortedDownloads = useMemo(() => (
     [...downloads].sort((left, right) => String(right.downloadedAt || '').localeCompare(String(left.downloadedAt || '')))
   ), [downloads]);
   const visibleDownloads = useMemo(() => sortedDownloads.slice(0, visibleCount), [sortedDownloads, visibleCount]);
+  const storageBytes = useMemo(() => downloads.reduce((sum, item) => sum + Number(item.fileSize || item.totalBytes || 0), 0), [downloads]);
   const fileInspectionPayload = useMemo(() => JSON.stringify(downloads
     .filter((download) => COMPLETE_STATUSES.has(String(download.status || 'downloaded').toLowerCase()))
     .map((download) => download.id)), [downloads]);
@@ -218,10 +220,14 @@ export default function DownloadsSection({ downloads = [], settings = {}, userId
 
   useEffect(() => {
     let cancelled = false;
-    window.nexora?.getDownloadStorageInfo?.()
-      .then((info) => { if (!cancelled) setStorageInfo(info || null); })
-      .catch(() => { if (!cancelled) setStorageInfo(null); });
-    return () => { cancelled = true; };
+    const refreshStorage = () => {
+      window.nexora?.getDownloadStorageInfo?.()
+        .then((info) => { if (!cancelled) setStorageInfo(info || null); })
+        .catch(() => { if (!cancelled) setStorageInfo(null); });
+    };
+    refreshStorage();
+    const timer = window.setInterval(refreshStorage, 5000);
+    return () => { cancelled = true; window.clearInterval(timer); };
   }, [downloads.length]);
 
   useEffect(() => {
@@ -272,7 +278,7 @@ export default function DownloadsSection({ downloads = [], settings = {}, userId
     if (!confirmation?.confirmed) return;
 
     if (window.nexora?.deleteDownloadFile) {
-      const result = await window.nexora.deleteDownloadFile(download.id);
+      const result = await window.nexora.deleteDownloadFile(download.id, { accountId: userId, profileId: settings?.activeProfileId });
       if (!result?.ok) {
         setActionError(result?.error || 'Nexora could not remove that download.');
         return;
@@ -285,28 +291,50 @@ export default function DownloadsSection({ downloads = [], settings = {}, userId
     if (!window.nexora?.cancelDownload) return;
     await window.nexora.cancelDownload(download.mediaId || download.id);
   }
+  async function pauseDownload(download) { await window.nexora?.pauseDownload?.(download.mediaId || download.id); }
 
   async function retryDownload(download) {
     if (!window.nexora?.retryDownload) return;
-    await window.nexora.retryDownload(download.id, userId);
+    await scheduleDownload({ downloadId: download.id, mediaId: download.mediaId || download.id, retry: true, ownerId: userId, accountId: userId, profileId: settings?.activeProfileId, sourceId: download.sourceId || '' });
+  }
+
+  async function deleteAllDownloads() {
+    const confirmation = await window.nexora?.confirmDialog?.({
+      title: 'Delete all downloads?',
+      message: 'This will remove all downloaded Movies and Series from this device. Your Watchlist and viewing history will not be deleted.',
+      confirmLabel: 'Delete All',
+      cancelLabel: 'Cancel',
+      type: 'warning',
+    });
+    if (!confirmation?.confirmed || !window.nexora?.deleteAllDownloads) return;
+    const result = await window.nexora.deleteAllDownloads({ accountId: userId, profileId: settings?.activeProfileId });
+    if (result?.ok) {
+      downloads.forEach((download) => onDeleteDownload(download.id));
+      setStorageInfo(null);
+    } else setActionError(result?.error || 'Nexora could not delete all downloads.');
   }
 
   return (
     <motion.section className="downloads-page" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22, ease: 'easeOut' }}>
-      <header className="downloads-page-header">
+        <header className="downloads-page-header">
         <div>
           <span className="downloads-kicker"><Download size={14} /> Offline library</span>
           <h1>Downloads</h1>
+          <small>Downloaded media: {(storageBytes / (1024 ** 3)).toFixed(2)} GB</small>
           <p>
             {downloads.length} item{downloads.length === 1 ? '' : 's'}
             {stateCounts.downloading || stateCounts.resuming ? ` · ${(stateCounts.downloading || 0) + (stateCounts.resuming || 0)} active` : ''}
-            {storageInfo?.freeBytes ? ` · ${formatBytes(storageInfo.freeBytes)} available` : ''}
+            {storageInfo?.freeBytes ? ` · ${formatDownloadBytes(storageInfo.freeBytes)} available` : ''}
           </p>
         </div>
         {plusActive && downloads.length ? (
-          <button type="button" className={editMode ? 'downloads-edit active' : 'downloads-edit'} onClick={() => setEditMode((current) => !current)} aria-pressed={editMode}>
-            {editMode ? 'Done' : 'Edit'}
-          </button>
+          <div className="downloads-header-actions">
+            <button type="button" className={editMode ? 'downloads-edit active' : 'downloads-edit'} onClick={() => setEditMode((current) => !current)} aria-pressed={editMode}>
+              {editMode ? 'Done' : 'Edit'}
+            </button>
+            <span className="downloads-header-divider" aria-hidden="true" />
+            <button type="button" className="downloads-edit downloads-delete-all" onClick={deleteAllDownloads}><Trash2 size={15} /> Delete All</button>
+          </div>
         ) : null}
       </header>
 
@@ -341,7 +369,9 @@ export default function DownloadsSection({ downloads = [], settings = {}, userId
                     onPlay={playDownload}
                     onRetry={retryDownload}
                     onCancel={cancelDownload}
+                    onPause={pauseDownload}
                     onRemove={removeDownload}
+                    onReveal={revealDownload}
                   />
                 ))}
               </div>

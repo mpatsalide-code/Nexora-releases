@@ -1,0 +1,3 @@
+export const SUBTITLE_SIZES = ['small', 'medium', 'large'];
+export function chooseSubtitleTrack(tracks = [], preference = '') { const wanted = String(preference || '').toLowerCase().trim(); if (!wanted) return null; return tracks.find((track) => [track.language, track.lang, track.label].some((value) => String(value || '').toLowerCase() === wanted)) || null; }
+export function normalizeSubtitlePreferences(value = {}) { return { language: String(value.language || '').toLowerCase().slice(0, 12), size: SUBTITLE_SIZES.includes(value.size) ? value.size : 'medium', appearance: value.appearance === 'box' ? 'box' : 'shadow' }; }

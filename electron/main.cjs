@@ -1,9 +1,9 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, shell } = require('electron');
 const { Buffer } = require('node:buffer');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
-const { appendFileSync, existsSync, mkdirSync, statSync, unlinkSync } = require('node:fs');
+const { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, unlinkSync } = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const os = require('node:os');
@@ -11,6 +11,8 @@ const path = require('node:path');
 const { PlaybackManager } = require('./playback-manager.cjs');
 const { TranscodeManager, cleanupStaleDirectories } = require('./transcode-manager.cjs');
 const { createCacheSliceStore } = require('./cache-slice-store.cjs');
+const { CatalogStore, MAX_LIMIT } = require('./catalog-store.cjs');
+const { ingestXtreamCatalog } = require('./xtream-catalog-ingest.cjs');
 const { CredentialVault, atomicWrite, cleanupOrphanedAtomicWrites } = require('./credential-vault.cjs');
 const { DownloadKeyStore, DownloadKeyStoreError } = require('./download-key-store.cjs');
 const { redactText } = require('./diagnostic-redaction.cjs');
@@ -36,6 +38,8 @@ const GITHUB_RELEASE_OWNER = String(githubPublisher?.owner || 'mpatsalide-code')
 const GITHUB_RELEASE_REPO = String(githubPublisher?.repo || 'Nexora-releases').trim();
 
 app.setName('Nexora');
+const e2eDiagnostics = process.env.NEXORA_E2E === '1' && !app.isPackaged;
+if (e2eDiagnostics) console.error('E2E_MAIN_LOADED');
 
 // Loads NEXORA_CHECKOUT_ENDPOINT_URL (and any other main-process-only config)
 // from a root .env file. Vite's import.meta.env only covers the renderer
@@ -55,12 +59,27 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 // entry point crashes in node:internal/modules/esm/translators (cjsPreparseModuleExports).
 
 const DEV_SERVER_URL = 'http://localhost:3000';
-const isDev = process.env.NODE_ENV === 'development';
+// A packaged app must always use its bundled renderer, even if a parent
+// process happens to leak NODE_ENV=development into the environment.
+const isDev = !app.isPackaged && process.env.NODE_ENV === 'development';
+if (isDev && process.env.NEXORA_E2E === '1') {
+  app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
+  app.commandLine.appendSwitch('remote-debugging-port', process.env.NEXORA_E2E_DEBUG_PORT || '9222');
+  console.error(`NEXORA_E2E_CDP_CONFIG address=127.0.0.1 port=${process.env.NEXORA_E2E_DEBUG_PORT || '9222'}`);
+}
+// Verification-only override. Packaged builds can never activate this path.
+// The caller supplies an isolated copy of the installed app data directory.
+if (isDev && process.env.NEXORA_DEV_USER_DATA_DIR) {
+  app.setPath('userData', path.resolve(process.env.NEXORA_DEV_USER_DATA_DIR));
+}
 const proxyPort = Number(process.env.NEXORA_PROXY_PORT || 4873);
 const PROVIDER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
-const runtimeAppIconPath = path.join(__dirname, '../build-resources/nexora-app-icon-master.png');
+// Keep the desktop icon on the same transparent Nexora symbol used by the
+// renderer. Using the source asset directly avoids falling back to Electron's
+// generic icon when running from a checkout.
+const runtimeAppIconPath = path.join(__dirname, '../public/assets/logos/nexora-symbol-transparent.png');
 const fallbackRuntimeAppIconPath = path.join(__dirname, '../build-resources/icon.png');
-const localDevIconPath = path.join(__dirname, '../public/assets/logos/nexora-app-icon.png');
+const localDevIconPath = runtimeAppIconPath;
 const packagedMacIconPath = path.join(process.resourcesPath, 'icon.icns');
 const packagedFallbackMacIconPath = path.join(process.resourcesPath, 'icon.png');
 
@@ -74,6 +93,7 @@ let downloadKeyStore;
 let historyStore;
 let favoritesStore;
 let catalogWriteQueue = Promise.resolve();
+let catalogStore;
 let autoUpdater;
 let updateState = {
   status: 'idle',
@@ -387,14 +407,48 @@ async function readCache() {
     return seed;
   }
 
+  // A legacy catalog this large cannot be materialized safely in Electron's
+  // V8 heap (JSON.parse alone expands it several-fold). Keep a recoverable
+  // backup and reset only the derived catalog cache; sidecar user state and
+  // provider configuration remain untouched in their dedicated stores.
+  if (Buffer.byteLength(payload, 'utf8') > 350 * 1024 * 1024) {
+    const legacyPath = `${cachePath}.legacy-${Date.now()}`;
+    try {
+      await fs.rename(cachePath, legacyPath);
+      console.warn('NEXORA_LEGACY_CATALOG_RESET', { bytes: Buffer.byteLength(payload, 'utf8') });
+    } catch (error) {
+      console.warn('NEXORA_LEGACY_CATALOG_RESET_FAILED', { message: error.message });
+    }
+    const reset = {
+      favorites: [],
+      history: [],
+      playlists: [],
+      settings: {
+        theme: 'dark',
+        displayMode: 'desktop',
+        playbackEngine: 'auto',
+        playbackEngineUserSelected: false,
+      },
+      catalogNeedsRefresh: true,
+    };
+    await writeCache(reset);
+    return reset;
+  }
+
   const storedCache = JSON.parse(payload);
-  const protectedCache = credentialVault
+  // Credential vault protect/reveal walks and clones the complete object. On
+  // legacy catalogs hundreds of MB in size that transient double graph can
+  // exhaust Electron before the renderer even receives user data. Catalog
+  // records are rebuildable; keep this read single-pass and project them away
+  // in the user-data IPC handler below.
+  const oversizedLegacyCatalog = payload.length > 350 * 1024 * 1024;
+  const protectedCache = credentialVault && !oversizedLegacyCatalog
     ? await credentialVault.protectCache(storedCache)
     : { value: storedCache, changed: false };
   if (protectedCache.changed) {
     await atomicWrite(cachePath, JSON.stringify(protectedCache.value, null, 2));
   }
-  const revealedCache = credentialVault
+  const revealedCache = credentialVault && !oversizedLegacyCatalog
     ? await credentialVault.revealCache(protectedCache.value)
     : protectedCache;
   const cache = revealedCache.value;
@@ -607,6 +661,7 @@ function sanitizeProxyOptions(options = {}) {
 function sanitizeCachePayload(payload = {}) {
   if (!isPlainObject(payload)) return {};
   const safeCache = {};
+  if (isPlainObject(payload.accounts)) safeCache.accounts = payload.accounts;
   if (Array.isArray(payload.favorites)) safeCache.favorites = payload.favorites;
   if (Array.isArray(payload.history)) safeCache.history = payload.history;
   if (Array.isArray(payload.playlists)) safeCache.playlists = payload.playlists;
@@ -750,6 +805,7 @@ async function waitForDevServer(url, retries = 60) {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
+  throw new Error(`Nexora development renderer did not become available at ${url}.`);
 }
 
 function showMainWindow() {
@@ -921,11 +977,25 @@ async function createWindow() {
 
   const showFallbackTimer = setTimeout(showMainWindow, 2500);
 
-  if (isDev) {
+  if (e2eDiagnostics) {
+    const e2eRendererPath = getProductionIndexPath();
+    console.error('E2E_RENDERER_SOURCE=built');
+    if (!existsSync(e2eRendererPath)) {
+      await showStartupError('Nexora E2E renderer build is missing.', `Missing file: ${e2eRendererPath}`);
+    } else {
+      await mainWindow.loadFile(e2eRendererPath).catch(async (error) => {
+        console.error(`Nexora E2E renderer failed to load: ${redactText(error?.message || error)}`);
+        await showStartupError('Nexora E2E renderer failed to load.', error?.message || error);
+      });
+    }
+  } else if (isDev) {
     // Development loads the React dev server so Vite hot reload and source maps
     // work inside Electron. Start it with `npm run dev`.
     await waitForDevServer(DEV_SERVER_URL);
-    await mainWindow.loadURL(DEV_SERVER_URL);
+    await mainWindow.loadURL(DEV_SERVER_URL).catch(async (error) => {
+      console.error(`Nexora development renderer failed to load: ${redactText(error?.message || error)}`);
+      await showStartupError('Nexora could not load its development renderer.', error?.message || error);
+    });
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   } else {
     // Production loads the static React build from dist/index.html. Vite is
@@ -1101,7 +1171,11 @@ function getDownloadsRoot() {
 function getManagedDownloadPath(payload = {}, url = '') {
   const baseName = sanitizeDownloadFilename(payload.title || payload.mediaId || 'Nexora media');
   const suffix = sanitizeDownloadFilename(payload.downloadId || payload.mediaId || String(Date.now())).slice(-48);
-  const itemDir = path.join(getDownloadsRoot(), `${baseName}-${suffix}`);
+  const ownerId = safeString(payload.ownerId || 'account', 240);
+  const accountDir = `account-${crypto.createHash('sha256').update(ownerId).digest('hex').slice(0, 16)}`;
+  const profileId = sanitizeDownloadFilename(payload.profileId || 'default').slice(0, 80) || 'default';
+  const profileDir = path.join(getDownloadsRoot(), accountDir, `profile-${profileId}`);
+  const itemDir = path.join(profileDir, `${baseName}-${suffix}`);
   mkdirSync(itemDir, { recursive: true });
   return isHlsUrl(url) ? path.join(itemDir, 'manifest.nexora') : path.join(itemDir, 'content.nexora');
 }
@@ -1196,11 +1270,41 @@ async function getStorageInfo() {
   const downloadsDir = getDownloadsRoot();
   let freeBytes = null;
   let totalBytes = null;
+
+  // On macOS, Node's statfs values can be misleading for APFS containers
+  // (notably reporting the container's virtual size instead of usable space).
+  // `df` reports the same filesystem capacity shown by Finder/System Settings.
+  try {
+    const dfOutput = await new Promise((resolve, reject) => {
+      execFile('/bin/df', ['-kP', downloadsDir], { timeout: 5000 }, (error, stdout) => {
+        if (error) reject(error);
+        else resolve(String(stdout || ''));
+      });
+    });
+    const line = dfOutput.trim().split(/\r?\n/).filter(Boolean).pop() || '';
+    const columns = line.trim().split(/\s+/);
+    const reportedTotal = Number(columns[1]) * 1024;
+    const reportedFree = Number(columns[3]) * 1024;
+    if (Number.isFinite(reportedTotal) && reportedTotal > 0 && Number.isFinite(reportedFree) && reportedFree >= 0 && reportedFree <= reportedTotal) {
+      return { freeBytes: reportedFree, totalBytes: reportedTotal };
+    }
+  } catch {
+    // Continue to statfs on non-macOS platforms without df. APFS statfs
+    // values can describe the container's virtual size, so never use them
+    // for the user-facing macOS free-space confirmation.
+  }
+
+  if (process.platform === 'darwin') return { freeBytes: null, totalBytes: null };
+
   try {
     if (typeof fs.statfs === 'function') {
       const stats = await fs.statfs(downloadsDir);
-      freeBytes = Number(stats.bavail || stats.bfree || 0) * Number(stats.bsize || 0);
-      totalBytes = Number(stats.blocks || 0) * Number(stats.bsize || 0);
+      const blockSize = Number(stats.bsize || 0);
+      freeBytes = Number(stats.bavail || stats.bfree || 0) * blockSize;
+      totalBytes = Number(stats.blocks || 0) * blockSize;
+      if (!Number.isFinite(freeBytes) || freeBytes < 0) freeBytes = null;
+      if (!Number.isFinite(totalBytes) || totalBytes <= 0) totalBytes = null;
+      if (freeBytes != null && totalBytes != null && freeBytes > totalBytes) freeBytes = totalBytes;
     }
   } catch {
     // Older platforms may not expose statfs through fs/promises.
@@ -1258,7 +1362,10 @@ function normalizeDownloadRecord(payload = {}, filePath = '', result = {}) {
   const status = result.status || 'downloaded';
   return {
     id: payload.downloadId || `download-${payload.mediaId || Date.now()}-${Date.now()}`,
+    accountId: payload.accountId || payload.ownerId || '',
     mediaId: payload.mediaId || '',
+    profileId: payload.profileId || '',
+    sourceId: payload.sourceId || payload.playlistId || '',
     type: downloadType,
     title: payload.title || 'Nexora download',
     seriesTitle: payload.seriesTitle || '',
@@ -1274,6 +1381,7 @@ function normalizeDownloadRecord(payload = {}, filePath = '', result = {}) {
     downloadedAt: result.downloadedAt || new Date().toISOString(),
     fileSize: result.bytesDownloaded || result.totalBytes || 0,
     percent: Number.isFinite(result.percent) ? result.percent : (status === 'downloaded' ? 100 : 0),
+    error: status === 'failed' ? safeString(result.error || payload.error || '', 500) : '',
     status,
   };
 }
@@ -1286,13 +1394,15 @@ function makeDownloadProgressRecord(baseRecord = {}, status = 'downloading', pro
     ...baseRecord,
     status: normalizedStatus,
     fileSize: bytesDownloaded || totalBytes || baseRecord.fileSize || 0,
+    bytesDownloaded,
+    totalBytes,
     percent: Number.isFinite(progress.percent)
       ? progress.percent
       : totalBytes
         ? Math.round((bytesDownloaded / totalBytes) * 100)
         : normalizedStatus === 'downloaded'
           ? 100
-          : baseRecord.percent || 0,
+          : null,
     downloadedAt: baseRecord.downloadedAt || new Date().toISOString(),
     storagePath: progress.storagePath || baseRecord.storagePath || '',
   };
@@ -1319,6 +1429,27 @@ async function unpersistDownloadRecord(recordId) {
     ...cache,
     downloads: downloads.filter((download) => download.id !== recordId),
   });
+}
+
+function managedDownloadItemDirectory(record) {
+  const accountId = safeString(record?.accountId || record?.ownerId, 240);
+  const profileId = safeString(record?.profileId, 240);
+  const storedPath = resolveStoredDownloadPath(record);
+  if (!accountId || !profileId || !storedPath) return '';
+  const root = path.resolve(getDownloadsRoot());
+  const accountDir = `account-${crypto.createHash('sha256').update(accountId).digest('hex').slice(0, 16)}`;
+  const expectedProfileRoot = path.resolve(root, accountDir, `profile-${sanitizeDownloadFilename(profileId).slice(0, 80) || 'invalid'}`);
+  const itemDir = path.resolve(path.dirname(storedPath));
+  if (itemDir === expectedProfileRoot || !itemDir.startsWith(`${expectedProfileRoot}${path.sep}`)) return '';
+  if (itemDir === root || !itemDir.startsWith(`${root}${path.sep}`)) return '';
+  if (existsSync(itemDir)) {
+    const canonicalRoot = realpathSync.native(root);
+    const canonicalProfileRoot = realpathSync.native(expectedProfileRoot);
+    const canonicalItemDir = realpathSync.native(itemDir);
+    if (!canonicalItemDir.startsWith(`${canonicalProfileRoot}${path.sep}`)
+      || !canonicalItemDir.startsWith(`${canonicalRoot}${path.sep}`)) return '';
+  }
+  return itemDir;
 }
 
 let pendingDownloadPurgeNotice = null;
@@ -1407,8 +1538,16 @@ async function reconcileDownloadStates() {
 }
 
 function sendDownloadProgress(sender, payload) {
-  if (sender && !sender.isDestroyed()) {
+  try {
+    if (typeof sender === 'function') return sender(null, payload);
+    if (!sender || (typeof sender.isDestroyed === 'function' && sender.isDestroyed())) return false;
     sender.send('nexora:download-progress', payload);
+    return true;
+  } catch {
+    // A renderer can close while an HTTP/encryption promise is still settling.
+    // Progress is best effort and must never turn a completed download into an
+    // IPC exception.
+    return false;
   }
 }
 
@@ -1422,7 +1561,13 @@ function getPartialDownloadSize(filePath = '') {
   }
 }
 
-function fetchDownloadBuffer(url, headers = {}, redirectCount = 0) {
+function parseContentRangeTotal(value = '') {
+  const match = String(value || '').match(/^bytes\s+\d+-\d+\/(\d+)$/i);
+  const total = Number(match?.[1] || 0);
+  return Number.isFinite(total) && total > 0 ? total : 0;
+}
+
+function fetchDownloadBuffer(url, headers = {}, redirectCount = 0, onProgress = null) {
   if (!url) return Promise.reject(new Error('Missing download URL.'));
   let parsed;
   try {
@@ -1452,7 +1597,7 @@ function fetchDownloadBuffer(url, headers = {}, redirectCount = 0) {
           reject(new Error('Too many redirects while downloading.'));
           return;
         }
-        fetchDownloadBuffer(new globalThis.URL(response.headers.location, parsed).toString(), headers, redirectCount + 1).then(resolve, reject);
+        fetchDownloadBuffer(new globalThis.URL(response.headers.location, parsed).toString(), headers, redirectCount + 1, onProgress).then(resolve, reject);
         return;
       }
 
@@ -1464,7 +1609,10 @@ function fetchDownloadBuffer(url, headers = {}, redirectCount = 0) {
       }
 
       const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('data', (chunk) => {
+        chunks.push(chunk);
+        try { onProgress?.(chunk.length); } catch { /* progress is best effort */ }
+      });
       response.on('end', () => resolve({
         buffer: Buffer.concat(chunks),
         url: parsed.toString(),
@@ -1474,6 +1622,51 @@ function fetchDownloadBuffer(url, headers = {}, redirectCount = 0) {
     });
     request.on('timeout', () => request.destroy(new Error('Download timed out.')));
     request.on('error', reject);
+  });
+}
+
+async function fetchDownloadBufferWithRetry(url, headers = {}, attempts = 3, onProgress = null) {
+  try {
+    return await fetchDownloadBuffer(url, headers, 0, onProgress);
+  } catch (error) {
+    if (attempts <= 1 || !isTransientDownloadError(error)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return fetchDownloadBufferWithRetry(url, headers, attempts - 1, onProgress);
+  }
+}
+
+function probeDownloadSize(url, headers = {}, redirectCount = 0) {
+  if (!url) return Promise.resolve(null);
+  let parsed;
+  try { parsed = new globalThis.URL(url); } catch { return Promise.resolve(null); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || redirectCount > 5) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const client = parsed.protocol === 'https:' ? https : http;
+    const request = client.request(parsed, {
+      method: 'HEAD', timeout: 15000, rejectUnauthorized: false,
+      headers: { 'User-Agent': PROVIDER_USER_AGENT, ...getDownloadHeaders(headers) },
+    }, (response) => {
+      const location = response.headers.location;
+      response.resume();
+      if ([301, 302, 303, 307, 308].includes(response.statusCode || 0) && location) {
+        probeDownloadSize(new globalThis.URL(location, parsed).toString(), headers, redirectCount + 1).then(resolve);
+        return;
+      }
+      if ((response.statusCode || 0) < 200 || (response.statusCode || 0) >= 300) {
+        resolve(null);
+        return;
+      }
+      const contentType = String(response.headers['content-type'] || '').toLowerCase();
+      const value = Number(response.headers['content-length'] || 0);
+      // Some providers answer HEAD with a tiny text error body (for example
+      // 16 bytes) even though the media URL looks valid. Never present that
+      // error-body length as the movie or episode size.
+      const looksLikeErrorBody = /text\/|json|html|xml/.test(contentType) || value < 1024;
+      resolve(!looksLikeErrorBody && Number.isFinite(value) ? value : null);
+    });
+    request.on('timeout', () => { request.destroy(); resolve(null); });
+    request.on('error', () => resolve(null));
+    request.end();
   });
 }
 
@@ -1517,13 +1710,13 @@ async function downloadHlsToFolder({ url, filePath, headers = {}, mediaId, sende
   if (!encryptionKey) throw new Error('Secure download encryption is unavailable.');
   const folder = path.dirname(filePath);
   mkdirSync(folder, { recursive: true });
-  const manifestResponse = await fetchDownloadBuffer(url, headers);
+  const manifestResponse = await fetchDownloadBufferWithRetry(url, headers);
   let manifestUrl = manifestResponse.url;
   let manifestText = manifestResponse.buffer.toString('utf8');
   const variant = pickVariantManifest(manifestText);
   if (variant?.uri) {
     manifestUrl = resolveManifestUrl(manifestUrl, variant.uri);
-    manifestText = (await fetchDownloadBuffer(manifestUrl, headers)).buffer.toString('utf8');
+    manifestText = (await fetchDownloadBufferWithRetry(manifestUrl, headers)).buffer.toString('utf8');
   }
 
   const lines = manifestText.split(/\r?\n/);
@@ -1577,13 +1770,29 @@ async function downloadHlsToFolder({ url, filePath, headers = {}, mediaId, sende
       if (existsSync(assetPath)) {
         try { unlinkSync(assetPath); } catch { /* redownload below */ }
       }
-      const response = await fetchDownloadBuffer(asset.url, headers);
+      let streamedBytes = 0;
+      const response = await fetchDownloadBufferWithRetry(asset.url, headers, 3, (chunkBytes) => {
+        streamedBytes += chunkBytes;
+        sendDownloadProgress(sender, {
+          mediaId,
+          status: 'downloading',
+          bytesDownloaded: bytesDownloaded + streamedBytes,
+          totalBytes: 0,
+          percent: Math.min(99, Math.round(((index + 1) / totalItems) * 100)),
+          downloadRecord: makeDownloadProgressRecord(downloadRecord, 'downloading', {
+            bytesDownloaded: bytesDownloaded + streamedBytes,
+            totalBytes: 0,
+            percent: Math.min(99, Math.round(((index + 1) / totalItems) * 100)),
+            storagePath: path.relative(getDownloadsRoot(), filePath),
+          }),
+        });
+      });
       await downloadEncryption.encryptBufferToFile(response.buffer, assetPath, encryptionKey);
       bytesDownloaded += response.buffer.length;
     } else {
       bytesDownloaded += getPartialDownloadSize(assetPath);
     }
-    const percent = Math.round(((index + 2) / totalItems) * 100);
+    const percent = Math.min(99, Math.round(((index + 2) / totalItems) * 100));
     sendDownloadProgress(sender, {
       mediaId,
       status: 'downloading',
@@ -1683,7 +1892,10 @@ async function downloadStreamToFile({ url, filePath, headers = {}, mediaId, send
     const request = client.get(
       parsed,
       {
-        timeout: 60000,
+        // Bound both connection setup and response inactivity. Providers that
+        // never return headers otherwise leave the renderer at “Downloading —”
+        // even though no transfer has started.
+        timeout: 30000,
         rejectUnauthorized: false,
         headers: requestHeaders,
       },
@@ -1737,10 +1949,20 @@ async function downloadStreamToFile({ url, filePath, headers = {}, mediaId, send
 
           const isResume = partialBytes > 0 && status === 206;
           const responseBytes = Number(response.headers['content-length'] || 0) || 0;
-          const totalBytes = isResume ? partialBytes + responseBytes : responseBytes;
+          const totalBytes = parseContentRangeTotal(response.headers['content-range']) || (isResume ? partialBytes + responseBytes : responseBytes);
           let bytesDownloaded = isResume ? partialBytes : 0;
           let lastProgressAt = 0;
           const sink = await createDownloadSink(filePath, encryptionKey, isResume, resumeState);
+
+          // Some IPTV endpoints accept the request and keep an empty/blocked
+          // response open indefinitely. The request timeout does not reliably
+          // cover that response phase on every Node/Electron build, so apply a
+          // bounded inactivity timeout to the response itself. This prevents a
+          // job from remaining “Downloading 0%” forever and lets the existing
+          // failed/retry UI take over.
+          response.setTimeout(30000, () => {
+            response.destroy(new Error('Download stalled: no media bytes received for 30 seconds.'));
+          });
 
           sendDownloadProgress(sender, {
             mediaId,
@@ -1776,12 +1998,12 @@ async function downloadStreamToFile({ url, filePath, headers = {}, mediaId, send
                 status: 'downloading',
                 bytesDownloaded,
                 totalBytes,
-                percent: totalBytes ? Math.round((bytesDownloaded / totalBytes) * 100) : null,
+                percent: totalBytes ? Math.min(99, Math.max(1, Math.round((bytesDownloaded / totalBytes) * 100))) : null,
                 downloadRecord: downloadRecord
                   ? makeDownloadProgressRecord(downloadRecord, 'downloading', {
                     bytesDownloaded,
                     totalBytes,
-                    percent: totalBytes ? Math.round((bytesDownloaded / totalBytes) * 100) : 0,
+                    percent: totalBytes ? Math.min(99, Math.max(1, Math.round((bytesDownloaded / totalBytes) * 100))) : null,
                     storagePath: path.relative(getDownloadsRoot(), filePath),
                   })
                   : null,
@@ -1816,19 +2038,47 @@ async function downloadStreamToFile({ url, filePath, headers = {}, mediaId, send
           response.on('error', (error) => {
             sink.abort().finally(() => reject(error));
           });
+          response.on('aborted', () => {
+            sink.abort().finally(() => reject(new Error('Download stream was interrupted before completion.')));
+          });
         } catch (error) {
           reject(error);
         }
       },
     );
 
-    request.on('timeout', () => request.destroy(new Error('Download timed out.')));
+    request.on('timeout', () => request.destroy(new Error('Download timed out before media transfer started.')));
     request.on('error', reject);
   });
 }
 
+function isTransientDownloadError(error) {
+  const code = String(error?.code || '').toUpperCase();
+  const message = String(error?.message || '').toLowerCase();
+  return ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN'].includes(code)
+    || message.includes('socket hang up')
+    || message.includes('timed out')
+    || message.includes('aborted');
+}
+
+async function downloadStreamWithRetry(options, attempts = 3) {
+  try {
+    return await downloadStreamToFile(options);
+  } catch (error) {
+    if (attempts <= 1 || !isTransientDownloadError(error) || isDownloadCancelled(options.mediaId)) throw error;
+    // Providers commonly reset long-lived VOD connections. The encrypted
+    // writer leaves a valid chunk boundary behind, so the next attempt can
+    // safely resume from the plaintext offset with a Range request.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    return downloadStreamWithRetry(options, attempts - 1);
+  }
+}
+
 async function downloadMedia(event, payload = {}) {
-  const downloadUrl = String(payload.url || '').trim();
+  const fixtureEnabled = !app.isPackaged && process.env.NEXORA_DOWNLOAD_FIXTURE === '1';
+  const fixtureIdentity = /^test-fixture-(movie|series-s01e01)$/i.test(String(payload.mediaId || ''));
+  const fixtureUrl = fixtureEnabled && fixtureIdentity ? safeHttpUrl(process.env.NEXORA_DOWNLOAD_FIXTURE_URL || '') : '';
+  const downloadUrl = String(fixtureUrl || payload.url || '').trim();
   if (!downloadUrl) {
     return { ok: false, error: 'Missing download URL.' };
   }
@@ -1836,10 +2086,16 @@ async function downloadMedia(event, payload = {}) {
     ...payload,
     downloadId: payload.downloadId || `download-${payload.mediaId || Date.now()}-${Date.now()}`,
   };
+  // accountId is the canonical renderer contract. ownerId remains an
+  // internal compatibility alias for the encrypted key store, but main must
+  // accept the canonical account field instead of rejecting valid sessions.
+  const accountId = safeString(downloadPayload.accountId || downloadPayload.ownerId, 240);
+  downloadPayload.accountId = accountId;
+  downloadPayload.ownerId = accountId;
   const jobId = String(downloadPayload.jobId || downloadPayload.downloadId || downloadPayload.mediaId || '');
   const generation = Number.isFinite(Number(downloadPayload.generation)) ? Number(downloadPayload.generation) : 0;
-  if (!downloadPayload.ownerId) {
-    return { ok: false, error: 'A signed-in Nexora account is required for offline downloads.' };
+  if (!accountId || !downloadPayload.profileId) {
+    return { ok: false, error: 'A signed-in Nexora account is required for offline downloads; an active profile is also required.' };
   }
 
   const cache = await readCache();
@@ -1864,8 +2120,58 @@ async function downloadMedia(event, payload = {}) {
   const existing = activeDownloads.get(jobId);
   if (existing && existing.generation === generation) return { ok: false, duplicate: true };
   if (existing) existing.cancelled = true;
-  activeDownloads.set(jobId, { jobId, generation, mediaId, cancelled: false, paused: false });
-  const progressSender = (sender, update) => sendDownloadProgress(sender, { ...update, jobId, generation });
+  activeDownloads.set(jobId, {
+    jobId,
+    generation,
+    mediaId,
+    downloadId: downloadPayload.downloadId,
+    accountId: downloadPayload.accountId || downloadPayload.ownerId,
+    profileId: downloadPayload.profileId,
+    sourceId: downloadPayload.sourceId || downloadPayload.playlistId || '',
+    cancelled: false,
+    paused: false,
+  });
+  const sender = event?.sender;
+  const onSenderDestroyed = () => {
+    const active = activeDownloads.get(jobId);
+    if (active?.generation === generation) active.cancelled = true;
+  };
+  try { sender?.once?.('destroyed', onSenderDestroyed); } catch { /* best effort */ }
+  const progressSender = (sender, update) => {
+    const active = activeDownloads.get(jobId);
+    const bytesDownloaded = Number(update?.bytesDownloaded || 0) || 0;
+    const totalBytes = Number(update?.totalBytes || 0) || 0;
+    const now = Date.now();
+    let speedBytesPerSecond = null;
+    if (active && bytesDownloaded > 0 && active.lastProgressAt && now > active.lastProgressAt && bytesDownloaded >= active.lastProgressBytes) {
+      speedBytesPerSecond = Math.round((bytesDownloaded - active.lastProgressBytes) / ((now - active.lastProgressAt) / 1000));
+    }
+    if (active) {
+      active.lastProgressAt = now;
+      active.lastProgressBytes = bytesDownloaded;
+      active.lastTotalBytes = totalBytes;
+      if (Number.isFinite(update?.percent)) active.lastPercent = Math.max(0, Math.min(100, update.percent));
+    }
+    const etaSeconds = speedBytesPerSecond > 0 && totalBytes > bytesDownloaded
+      ? Math.ceil((totalBytes - bytesDownloaded) / speedBytesPerSecond)
+      : null;
+    const enriched = {
+      ...update,
+      ownerId: downloadPayload.ownerId || '',
+      accountId: downloadPayload.accountId || downloadPayload.ownerId || '',
+      profileId: downloadPayload.profileId || '',
+      sourceId: downloadPayload.sourceId || downloadPayload.playlistId || '',
+      speedBytesPerSecond,
+      downloadSpeedBytesPerSecond: speedBytesPerSecond,
+      etaSeconds,
+      jobId,
+      generation,
+      downloadRecord: update?.downloadRecord
+        ? { ...update.downloadRecord, speedBytesPerSecond, downloadSpeedBytesPerSecond: speedBytesPerSecond, etaSeconds }
+        : update?.downloadRecord,
+    };
+    return sendDownloadProgress(sender, enriched);
+  };
 
   try {
     const encryptionKey = await downloadKeyStore.getOrCreate(
@@ -1900,16 +2206,16 @@ async function downloadMedia(event, payload = {}) {
         filePath,
         headers: downloadPayload.headers || {},
         mediaId: downloadPayload.mediaId,
-        sender: (sender, update) => progressSender(sender, update),
+        sender: (_sender, update) => progressSender(event.sender, update),
         downloadRecord: pendingRecord,
         encryptionKey,
       })
-      : await downloadStreamToFile({
+      : await downloadStreamWithRetry({
         url: downloadUrl,
         filePath,
         headers: downloadPayload.headers || {},
         mediaId: downloadPayload.mediaId,
-        sender: (sender, update) => progressSender(sender, update),
+        sender: (_sender, update) => progressSender(event.sender, update),
         downloadRecord: pendingRecord,
         encryptionKey,
       });
@@ -1919,7 +2225,13 @@ async function downloadMedia(event, payload = {}) {
     return { ok: true, downloadRecord, ...result };
   } catch (error) {
     if (isDownloadPaused(mediaId)) {
-      const pausedRecord = normalizeDownloadRecord(downloadPayload, filePath, { status: 'paused', bytesDownloaded: getPartialDownloadSize(filePath), totalBytes: 0, percent: 0 });
+      const active = activeDownloads.get(jobId);
+      const pausedBytes = Number(active?.lastProgressBytes || getPartialDownloadSize(filePath)) || 0;
+      const pausedTotal = Number(active?.lastTotalBytes || 0) || 0;
+      const pausedPercent = Number.isFinite(active?.lastPercent)
+        ? active.lastPercent
+        : (pausedTotal > 0 ? Math.round((pausedBytes / pausedTotal) * 100) : null);
+      const pausedRecord = normalizeDownloadRecord(downloadPayload, filePath, { status: 'paused', bytesDownloaded: pausedBytes, totalBytes: pausedTotal, percent: pausedPercent });
       await persistDownloadRecord(pausedRecord);
       progressSender(event.sender, { mediaId, status: 'paused', downloadRecord: pausedRecord });
       return { ok: false, paused: true, downloadRecord: pausedRecord };
@@ -1941,7 +2253,7 @@ async function downloadMedia(event, payload = {}) {
     }
 
     console.error(
-      `Nexora download failed: mediaId=${downloadPayload.mediaId || 'unknown'} status=${error?.code || 'unknown'}`,
+      `Nexora download failed: mediaId=${downloadPayload.mediaId || 'unknown'} status=${error?.code || 'unknown'} message=${error?.message || 'unknown'}`,
     );
 
     const failedRecord = normalizeDownloadRecord(downloadPayload, filePath, {
@@ -1949,6 +2261,7 @@ async function downloadMedia(event, payload = {}) {
       bytesDownloaded: getPartialDownloadSize(filePath),
       totalBytes: getPartialDownloadSize(filePath),
       percent: 0,
+      error: error?.message || 'Download failed.',
     });
     await persistDownloadRecord(failedRecord);
     progressSender(event.sender, {
@@ -1959,11 +2272,12 @@ async function downloadMedia(event, payload = {}) {
     });
     return { ok: false, error: error.message };
   } finally {
+    try { sender?.removeListener?.('destroyed', onSenderDestroyed); } catch { /* best effort */ }
     if (activeDownloads.get(jobId)?.generation === generation) activeDownloads.delete(jobId);
   }
 }
 
-async function retryDownload(event, downloadId, ownerId, generation = 0) {
+async function retryDownload(event, downloadId, ownerId, generation = 0, profileId = '') {
   const safeDownloadId = safeString(downloadId, 240);
   const safeOwnerId = safeString(ownerId, 240);
   if (!safeDownloadId || !safeOwnerId) {
@@ -1973,6 +2287,9 @@ async function retryDownload(event, downloadId, ownerId, generation = 0) {
   const cache = await readCache();
   const record = (cache.downloads || []).find((download) => download.id === safeDownloadId);
   if (!record) return { ok: false, error: 'This download is no longer available.' };
+  if (!profileId || record.profileId !== safeString(profileId, 240)) {
+    return { ok: false, error: 'This download is unavailable for the current profile.' };
+  }
 
   const keyOwner = await downloadKeyStore.ownerIdFor(safeDownloadId).catch(() => '');
   if (!keyOwner || keyOwner !== safeOwnerId) {
@@ -1988,6 +2305,9 @@ async function retryDownload(event, downloadId, ownerId, generation = 0) {
     ...record,
     downloadId: safeDownloadId,
     ownerId: safeOwnerId,
+    accountId: record.accountId || safeOwnerId,
+    profileId: record.profileId || '',
+    sourceId: record.sourceId || record.playlistId || '',
     url: metadata.sourceUrl,
     headers: metadata.headers || {},
     contentType: metadata.contentType || '',
@@ -2578,6 +2898,8 @@ ipcMain.handle('nexora:stripe:open-customer-portal', async (_event, payload = {}
 });
 
 app.whenReady().then(async () => {
+  if (e2eDiagnostics) console.error('E2E_APP_READY');
+  catalogStore = new CatalogStore(path.join(app.getPath('userData'), 'catalog-store'));
   configureApplicationMenu();
   applyAppIcon();
   configureUpdaterEvents();
@@ -2588,7 +2910,9 @@ app.whenReady().then(async () => {
   // explicitly when testing it with a stable local signing identity.
   const enableCredentialMigration = process.platform !== 'darwin'
     || app.isPackaged
-    || process.env.NEXORA_ENABLE_DEV_CREDENTIAL_VAULT === 'true';
+    || process.env.NEXORA_ENABLE_DEV_CREDENTIAL_VAULT === 'true'
+    || (e2eDiagnostics && typeof safeStorage?.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable());
+  if (e2eDiagnostics) console.error(`E2E_SAFE_STORAGE_AVAILABLE=${typeof safeStorage?.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()}`);
   credentialVault = new CredentialVault({
     secureStorage: safeStorage,
     databaseDirectory: getDatabaseDirectory(),
@@ -2636,6 +2960,9 @@ app.whenReady().then(async () => {
   }
 
   try {
+    if (e2eDiagnostics) {
+      console.info('NEXORA_E2E_PROXY_DISABLED');
+    } else {
     // Bound to all interfaces (not just 127.0.0.1) so Chromecast devices on the
     // same local network can fetch proxied/local stream URLs directly.
     proxyServer = await startProxyServer({
@@ -2645,11 +2972,14 @@ app.whenReady().then(async () => {
       allowedLocalRoot: getDownloadsRoot(),
       resolveLocalRequest: resolveLocalPlaybackGrant,
     });
+    }
   } catch (error) {
     console.warn(`Nexora proxy did not start: ${error.message}`);
   }
 
+  if (e2eDiagnostics) console.error('E2E_BEFORE_CREATE_WINDOW');
   await createWindow();
+  if (e2eDiagnostics) console.error('E2E_WINDOW_CREATED');
 
   app.on('activate', async () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -2689,6 +3019,66 @@ app.on('before-quit', () => {
 });
 
 ipcMain.handle('nexora:cache:get', async () => readCache());
+
+function catalogIdentity(payload = {}) {
+  const accountId = String(payload.accountId || '').trim();
+  const profileId = String(payload.profileId || '').trim();
+  const playlistId = String(payload.playlistId || '').trim();
+  if (!accountId || !profileId || !playlistId) throw new Error('Catalog ownership is required.');
+  return { accountId, profileId, playlistId };
+}
+
+ipcMain.handle('nexora:catalog:manifest', async (_event, payload) => catalogStore?.getManifest(catalogIdentity(payload)) || null);
+ipcMain.handle('nexora:catalog:categories', async (_event, payload = {}) => {
+  const identity = catalogIdentity(payload);
+  return catalogStore?.getCategories(identity, payload.type) || [];
+});
+ipcMain.handle('nexora:catalog:refresh', async (event, payload = {}) => {
+  const identity = catalogIdentity(payload);
+  const c = payload.credentials || {};
+  if (!c.serverUrl || !c.username || !c.password) throw new Error('Xtream connection is incomplete.');
+  try {
+    return await ingestXtreamCatalog({ root: path.join(app.getPath('userData'), 'catalog-store'), identity, credentials: c, onProgress: (progress) => event.sender.send('nexora:catalog:progress', progress) });
+  } catch (error) {
+    console.error('NEXORA_CATALOG_REFRESH_FAILED', {
+      name: error?.name,
+      message: error?.message,
+      cause: error?.cause?.code || error?.cause?.message || '',
+    });
+    throw new Error('Could not refresh this provider. Check the connection and try again.');
+  }
+});
+ipcMain.handle('nexora:catalog:items', async (_event, payload = {}) => {
+  const identity = catalogIdentity(payload);
+  const limit = Math.min(Math.max(Number(payload.limit) || 60, 1), MAX_LIMIT);
+  return catalogStore?.getItems(identity, { type: payload.type, categoryId: payload.categoryId, filters: payload.filters, search: payload.search, offset: payload.offset, limit, sort: payload.sort, withMeta: payload.withMeta === true }) || (payload.withMeta ? { items: [], total: 0, offset: 0, limit: 0, hasMore: false } : []);
+});
+ipcMain.handle('nexora:catalog:item', async (_event, payload = {}) => catalogStore?.getItem(catalogIdentity(payload), payload.type, payload.itemId) || null);
+ipcMain.handle('nexora:catalog:dispose', async (_event, payload) => { await catalogStore?.dispose(catalogIdentity(payload)); return { ok: true }; });
+
+ipcMain.handle('nexora:cache:get-user-data', async () => {
+  const cache = await readCache();
+  const totalItems = (cache.playlists || []).reduce((count, playlist) => (
+    count + (Array.isArray(playlist?.items) ? playlist.items.length : 0)
+  ), 0);
+  // A legacy cache of hundreds of thousands of records is derived provider
+  // data, not user state. Never transfer or clone that graph into Chromium;
+  // retain playlist/provider configuration and let the normal refresh path
+  // rebuild it when the user requests a sync.
+  const oversizedCatalog = totalItems >= 200000;
+  const projectPlaylist = (playlist = {}) => ({
+    ...playlist,
+    items: oversizedCatalog ? [] : (Array.isArray(playlist.items)
+      ? playlist.items.map((item) => compactPlaylistItem(item, playlist))
+      : []),
+    ...(oversizedCatalog ? { catalogNeedsRefresh: true } : {}),
+  });
+  return {
+    ...cache,
+    playlists: Array.isArray(cache.playlists) ? cache.playlists.map(projectPlaylist) : [],
+    ...(oversizedCatalog ? { catalogNeedsRefresh: true } : {}),
+  };
+});
 
 ipcMain.handle('nexora:cache:set', async (_event, nextCache) => {
   return enqueueCatalogWrite(async () => {
@@ -2821,8 +3211,8 @@ ipcMain.handle('nexora:dev-premium-bypass:set', async (_event, enabled) => {
 ipcMain.handle('nexora:fetch-url', async (_event, url, options = {}) => fetchProviderUrl(safeHttpUrl(url), sanitizeFetchOptions(options)));
 
 ipcMain.handle('nexora:download-media', async (event, payload) => downloadMedia(event, sanitizeDownloadPayload(payload)));
-ipcMain.handle('nexora:download-retry', async (event, downloadId, ownerId, generation = 0) => (
-  retryDownload(event, downloadId, ownerId, generation)
+ipcMain.handle('nexora:download-retry', async (event, downloadId, ownerId, generation = 0, profileId = '') => (
+  retryDownload(event, downloadId, ownerId, generation, profileId)
 ));
 
 ipcMain.handle('nexora:download-cancel', async (_event, mediaId, generation) => {
@@ -2842,6 +3232,10 @@ ipcMain.handle('nexora:download-pause', async (_event, mediaId, generation) => {
 });
 
 ipcMain.handle('nexora:downloads:storage', async () => getStorageInfo());
+ipcMain.handle('nexora:downloads:estimate', async (_event, payload = {}) => ({
+  contentBytes: await probeDownloadSize(payload.url, payload.headers || {}),
+  ...(await getStorageInfo()),
+}));
 
 ipcMain.handle('nexora:downloads:inspect', async (_event, downloadIds = []) => {
   const cache = await readCache();
@@ -3199,23 +3593,35 @@ ipcMain.handle('nexora:log-renderer-error', async (_event, detail) => {
 ipcMain.handle('nexora:dialog:confirm', async (_event, payload = {}) => showConfirmDialog(payload));
 
 ipcMain.handle('nexora:reveal-path', async (_event, filePath) => {
-  const safePath = safeString(filePath, 4096);
+  const requestedPath = safeString(filePath, 4096);
+  const safePath = requestedPath && path.isAbsolute(requestedPath)
+    ? requestedPath
+    : path.resolve(getDownloadsRoot(), requestedPath || '.');
   if (safePath) shell.showItemInFolder(safePath);
   return { ok: Boolean(safePath) };
 });
 
-ipcMain.handle('nexora:delete-download-file', async (_event, downloadId) => {
+ipcMain.handle('nexora:delete-download-file', async (_event, downloadId, accountId, profileId) => {
   const cache = await readCache();
-  const record = (cache.downloads || []).find((download) => download.id === safeString(downloadId, 240));
-  const resolvedPath = resolveStoredDownloadPath(record);
-  if (!resolvedPath) return { ok: false, error: 'That download path is outside Nexora storage.' };
+  const safeId = safeString(downloadId, 240);
+  const safeAccountId = safeString(accountId, 240);
+  const safeProfileId = safeString(profileId, 240);
+  const record = (cache.downloads || []).find((download) => download.id === safeId
+    && (!(download.accountId || download.ownerId) || (download.accountId || download.ownerId) === safeAccountId)
+    && download.profileId === safeProfileId);
+  if (!record) return { ok: false, error: 'That download is unavailable for the current profile.' };
+  // Legacy cache records were already isolated by the account-scoped cache,
+  // but older versions did not persist accountId in each record. The IPC
+  // scope is trusted only after the record match above and is used to validate
+  // the legacy path without accepting a renderer-supplied filesystem path.
+  const targetPath = managedDownloadItemDirectory({ ...record, accountId: record.accountId || safeAccountId });
+  if (!targetPath) return { ok: false, error: 'This download could not be removed because its local storage record is invalid.' };
   try {
-    const downloadsRoot = path.resolve(getDownloadsRoot());
-    const targetPath = existsSync(resolvedPath) && statSync(resolvedPath).isDirectory()
-      ? resolvedPath
-      : path.dirname(resolvedPath);
-    if (targetPath === downloadsRoot || path.dirname(targetPath) !== downloadsRoot) {
-      return { ok: false, error: 'That download is not stored in a managed item directory.' };
+    const active = [...activeDownloads.values()].find((entry) => entry.downloadId === safeId);
+    if (active) active.cancelled = true;
+    const deadline = Date.now() + 5000;
+    while ([...activeDownloads.values()].some((entry) => entry.downloadId === safeId) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
     if (shell.trashItem) {
       if (existsSync(targetPath)) await shell.trashItem(targetPath);
@@ -3228,27 +3634,29 @@ ipcMain.handle('nexora:delete-download-file', async (_event, downloadId) => {
       }
     }
     await downloadKeyStore?.remove(record.id).catch(() => {});
+    await writeCache({ ...cache, downloads: (cache.downloads || []).filter((download) => download.id !== safeId) });
     return { ok: true };
   } catch (error) {
     return { ok: false, error: error.message };
   }
 });
 
-ipcMain.handle('nexora:delete-all-downloads', async () => {
-  for (const entry of activeDownloads.values()) entry.cancelled = true;
+ipcMain.handle('nexora:delete-all-downloads', async (_event, accountId, profileId) => {
+  const safeAccountId = safeString(accountId, 240);
+  const safeProfileId = safeString(profileId, 240);
+  if (!safeAccountId || !safeProfileId) return { ok: false, error: 'An active account and profile are required.' };
+  for (const entry of activeDownloads.values()) {
+    if (entry.accountId === safeAccountId && entry.profileId === safeProfileId) entry.cancelled = true;
+  }
   const cache = await readCache();
   const downloads = Array.isArray(cache.downloads) ? cache.downloads : [];
-  for (const record of downloads) {
-    const resolvedPath = resolveStoredDownloadPath(record);
-    if (resolvedPath) {
-      const targetPath = existsSync(resolvedPath) && statSync(resolvedPath).isDirectory() ? resolvedPath : path.dirname(resolvedPath);
-      const root = path.resolve(getDownloadsRoot());
-      if (targetPath !== root && path.dirname(targetPath) === root) await fs.rm(targetPath, { recursive: true, force: true }).catch(() => {});
-    }
+  const owned = downloads.filter((record) => (record.accountId || record.ownerId) === safeAccountId && record.profileId === safeProfileId);
+  for (const record of owned) {
+    const targetPath = managedDownloadItemDirectory(record);
+    if (targetPath) await fs.rm(targetPath, { recursive: true, force: true }).catch(() => {});
     await downloadKeyStore?.remove(record.id).catch(() => {});
   }
-  await writeCache({ ...cache, downloads: [] });
-  activeDownloads.clear();
+  await writeCache({ ...cache, downloads: downloads.filter((record) => !owned.includes(record)) });
   return { ok: true };
 });
 

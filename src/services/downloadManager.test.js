@@ -1,0 +1,8 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { enqueueDownloads, getDownloadProgress, canMarkDownloadComplete, DownloadScheduler } from './downloadManager.js';
+test('download queue enforces concurrency', () => { assert.equal(enqueueDownloads([{ status: 'queued' }, { status: 'queued' }, { status: 'queued' }], 2).active, 2); });
+test('progress is bounded and unknown size is null', () => { assert.equal(getDownloadProgress({ downloadedBytes: 50, totalBytes: 100 }), 50); assert.equal(getDownloadProgress({ downloadedBytes: 50 }), null); });
+test('completion requires finalized existing file and complete bytes', () => { assert.equal(canMarkDownloadComplete({ fileExists: true, finalized: true, receivedBytes: 10, expectedBytes: 10 }), true); assert.equal(canMarkDownloadComplete({ fileExists: true, finalized: false, receivedBytes: 10, expectedBytes: 10 }), false); });
+test('scheduler enforces FIFO concurrency and starts queued jobs', async () => { const started = []; let release; const gate = new Promise((resolve) => { release = resolve; }); const scheduler = new DownloadScheduler({ run: async (job) => { started.push(job.id); await gate; } }); ['a', 'b', 'c'].forEach((id) => scheduler.enqueue({ id })); await Promise.resolve(); assert.deepEqual(started, ['a', 'b']); release(); await new Promise((resolve) => setTimeout(resolve, 0)); assert.deepEqual(started, ['a', 'b', 'c']); });
+test('scheduler pause invalidates execution and frees a slot', () => { const scheduler = new DownloadScheduler({ run: async () => new Promise(() => {}) }); scheduler.enqueue({ id: 'a' }); scheduler.enqueue({ id: 'b' }); scheduler.enqueue({ id: 'c' }); assert.equal(scheduler.pause('a'), true); assert.equal(scheduler.active.size, 2); });

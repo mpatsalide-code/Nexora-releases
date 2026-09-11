@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
+  Bell,
   Crown,
   Download,
   Film,
@@ -9,6 +10,7 @@ import {
   Search,
   Settings,
   Tv,
+  ChevronDown,
 } from 'lucide-react';
 import NexoraWordmark from './NexoraWordmark.jsx';
 
@@ -23,6 +25,7 @@ const SIDEBAR_GROUPS = [
       { id: 'search', label: 'Search', icon: Search, countKey: null },
       { id: 'favorites', label: 'Watchlist', icon: Bookmark, countKey: 'favorites' },
       { id: 'downloads', label: 'Downloads', icon: Download, countKey: 'downloads' },
+      { id: 'whats_new', label: 'Announcements', icon: Bell, countKey: null },
       { id: 'settings', label: 'Settings', icon: Settings, countKey: null },
     ],
   },
@@ -38,9 +41,17 @@ export default function DashboardSidebar({
   isPremium = false,
   showCounts = true,
   showPremium = true,
+  nowPlaying = null,
+  onResumePlayer,
+  profile = null,
+  onOpenProfileChooser,
+  onOpenProfileManager,
+  onOpenAccount,
+  onSignOut,
   className = '',
 }) {
   const navRef = useRef(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   useEffect(() => {
     const nav = navRef.current;
@@ -70,6 +81,19 @@ export default function DashboardSidebar({
         <NexoraWordmark className="sidebar-wordmark" />
         <img className="sidebar-symbol" src="./assets/logos/nexora-symbol-transparent.png" alt="" aria-hidden="true" />
       </div>
+
+      {profile ? <div className="sidebar-profile-control">
+        <button type="button" className="sidebar-profile-button" onClick={() => setProfileMenuOpen((open) => !open)} aria-expanded={profileMenuOpen} aria-haspopup="menu">
+          <span className={`profile-avatar profile-avatar-${profile.avatar || 'blue'}`}>{String(profile.displayName || 'Profile').slice(0, 1).toUpperCase()}</span><span><strong>{profile.displayName}</strong><small>Profile</small></span><ChevronDown size={15} />
+        </button>
+        {profileMenuOpen ? <div className="sidebar-profile-menu" role="menu">
+          <div className="sidebar-profile-menu-heading">{profile.displayName}</div>
+          <button type="button" role="menuitem" onClick={() => { setProfileMenuOpen(false); onOpenProfileChooser?.(); }}>Switch Profile</button>
+          <button type="button" role="menuitem" onClick={() => { setProfileMenuOpen(false); onOpenProfileManager?.(); }}>Manage Profiles</button>
+          <button type="button" role="menuitem" onClick={() => { setProfileMenuOpen(false); onOpenAccount?.(); }}>Account</button>
+          <button type="button" role="menuitem" className="danger" onClick={() => { setProfileMenuOpen(false); onSignOut?.(); }}>Sign Out</button>
+        </div> : null}
+      </div> : null}
 
       <nav ref={navRef} className="sidebar-nav" aria-label="Nexora library sections">
         {SIDEBAR_GROUPS.map((group) => (
@@ -101,12 +125,17 @@ export default function DashboardSidebar({
         ))}
       </nav>
 
-      {showPremium ? <div className="sidebar-bottom-actions">
+      {nowPlaying ? (
+        <button type="button" className="sidebar-now-playing" onClick={onResumePlayer} aria-label={`Return to ${nowPlaying.title || 'now playing'}`}>
+          <span className="sidebar-now-playing-dot" aria-hidden="true" />
+          <span><strong>{nowPlaying.title || 'Now playing'}</strong><small>{nowPlaying.presentation || 'Playing'}</small></span>
+        </button>
+      ) : null}
+
+      {showPremium ? <div className={`sidebar-bottom-actions${isPremium ? ' is-active' : ''}`}>
         <div className="sidebar-premium-card">
-          <Crown size={24} />
-          <strong>Unlimited Entertainment</strong>
-          <small>Enjoy all premium features</small>
-          <button type="button" onClick={onOpenPremium}>Premium</button>
+          <div className="sidebar-premium-heading"><Crown size={19} aria-hidden="true" /><span><strong>Premium</strong><small>{isPremium ? 'Plan Active' : 'Unlock more features'}</small></span></div>
+          <button type="button" onClick={onOpenPremium}>{isPremium ? 'View plan' : 'Explore Premium'}</button>
         </div>
       </div> : null}
     </aside>

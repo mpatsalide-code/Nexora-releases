@@ -6,7 +6,7 @@ export function filterCategoryOptions(categories = [], query = '') {
     .filter((category) => category?.name && String(category.id || category.name) !== 'all')
     .map((category) => ({
       id: String(category.id || category.name),
-      name: String(category.name),
+      name: /^\d+$/.test(String(category.name)) ? `Category ${category.name}` : String(category.name),
       count: Number(category.count || category.items?.length || 0),
     }));
   const matching = normalized
@@ -15,6 +15,6 @@ export function filterCategoryOptions(categories = [], query = '') {
   return {
     total: normalizedCategories.length,
     matchingTotal: matching.length,
-    options: normalized ? matching : matching.slice(0, MAX_VISIBLE_CATEGORIES),
+    options: matching,
   };
 }

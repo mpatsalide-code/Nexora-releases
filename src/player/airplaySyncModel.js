@@ -36,8 +36,11 @@ export function reconcileRemotePosition(sync = {}, remoteTime, now = Date.now())
   const time = Math.max(0, finite(remoteTime));
   if (!pending) return { ...sync, accepted: true, currentTime: time };
   const closeEnough = Math.abs(time - pending.target) <= 1.5;
-  const settled = closeEnough || now - pending.startedAt > 2500;
-  if (!settled) return { ...sync, accepted: false, currentTime: sync.currentTime };
+  // A receiver can keep reporting its pre-seek position for several status
+  // ticks. Never accept that stale value just because a timeout elapsed: doing
+  // so makes the timeline jump back after a successful user seek. Keep the
+  // requested target authoritative until the receiver confirms it.
+  if (!closeEnough) return { ...sync, accepted: false, currentTime: pending.target, seekTimedOut: now - pending.startedAt > 2500 };
   return { ...sync, accepted: true, currentTime: time, pendingSeek: null };
 }
 

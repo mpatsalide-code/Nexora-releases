@@ -4,6 +4,7 @@ import { useAuth } from '../auth/AuthProvider.jsx';
 import { PREMIUM_PLANS } from '../services/premiumPlans.js';
 import { syncSubscriptionStatus } from '../services/subscriptionService.js';
 import { hasActiveNexoraPlusPackage } from '../services/userDataService.js';
+import { isFeatureEnabled } from '../services/featureFlags.js';
 
 export default function PremiumUpgradeModal({ user, settings = {}, context = '', onClose, onUpdateSettings }) {
   const [selectedPlanId, setSelectedPlanId] = useState('');
@@ -47,6 +48,10 @@ export default function PremiumUpgradeModal({ user, settings = {}, context = '',
       return;
     }
     if (checkoutBusy) return;
+    if (!isFeatureEnabled('premium_checkout_enabled')) {
+      setStatus('Premium purchases are temporarily unavailable. Please try again later.');
+      return;
+    }
 
     setCheckoutBusy(true);
     setStatus('');

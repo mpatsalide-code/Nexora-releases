@@ -18,7 +18,8 @@ function hydrateAssetCache() {
     const entries = JSON.parse(window.localStorage.getItem(ASSET_CACHE_STORAGE_KEY) || '[]');
     if (Array.isArray(entries)) {
       for (const [sourceUrl, cachedUrl] of entries) {
-        if (sourceUrl && cachedUrl) assetUrlCache.set(sourceUrl, cachedUrl);
+        // Local proxy URLs include session-specific authorization and must not survive restarts.
+        if (sourceUrl && cachedUrl && !/^https?:\/\/(?:localhost|127\.0\.0\.1):/i.test(cachedUrl)) assetUrlCache.set(sourceUrl, cachedUrl);
       }
     }
 

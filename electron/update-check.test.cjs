@@ -40,6 +40,15 @@ test('semantic versions compare numerically', () => {
   assert.equal(parseStableVersion('release'), null);
 });
 
+test('0.1.19 update matrix handles upgrades, downgrades, and malformed versions', () => {
+  for (const newer of ['0.1.20', '0.2.0', '1.0.0']) {
+    assert.equal(compareSemanticVersions('0.1.19', newer), -1);
+  }
+  assert.equal(compareSemanticVersions('0.1.19', '0.1.19'), 0);
+  assert.equal(compareSemanticVersions('0.1.19', '0.1.18'), 1);
+  assert.equal(compareSemanticVersions('0.1.19', 'latest'), null);
+});
+
 test('same or older releases produce an up-to-date result', () => {
   const result = selectLatestGithubRelease(
     [release({ tag_name: 'v0.1.9' })],

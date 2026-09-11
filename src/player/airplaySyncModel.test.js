@@ -20,10 +20,13 @@ test('stale remote position does not overwrite a newer user seek', () => {
   assert.equal(confirmed.pendingSeek, null);
 });
 
-test('a seek eventually settles even when the receiver omits an exact confirmation', () => {
+test('a stale receiver position never replaces the requested target after timeout', () => {
   const sync = beginRemoteSeek({}, 120, 1000);
   const settled = reconcileRemotePosition(sync, 118, 4000);
-  assert.equal(settled.accepted, true);
+  assert.equal(settled.accepted, false);
+  assert.equal(settled.currentTime, 120);
+  assert.equal(settled.seekTimedOut, true);
+  assert.ok(settled.pendingSeek);
 });
 
 test('live streams without a DVR window remain non-seekable', () => {

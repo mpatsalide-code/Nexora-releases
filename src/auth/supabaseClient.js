@@ -1,9 +1,10 @@
 import { createClient } from '@supabase/supabase-js';
-import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_PUBLISHABLE_KEY } from './publicRuntimeConfig';
+import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_PUBLISHABLE_KEY } from './publicRuntimeConfig.js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || PUBLIC_SUPABASE_URL;
-const supabasePublishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
-  || import.meta.env.VITE_SUPABASE_ANON_KEY
+const runtimeEnv = import.meta.env || {};
+const supabaseUrl = runtimeEnv.VITE_SUPABASE_URL || PUBLIC_SUPABASE_URL;
+const supabasePublishableKey = runtimeEnv.VITE_SUPABASE_PUBLISHABLE_KEY
+  || runtimeEnv.VITE_SUPABASE_ANON_KEY
   || PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
 export const isSupabaseConfigured = Boolean(

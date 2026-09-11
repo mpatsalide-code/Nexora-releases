@@ -60,3 +60,23 @@ test('local playback requires an opaque grant and decrypts only encrypted conten
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('text/plain HLS manifests are identified by signature and served with HLS MIME', async () => {
+  const upstream = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('#EXTM3U\n#EXTINF:4,\nsegment.ts\n');
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const proxy = createProxyServer(process.cwd());
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  const upstreamUrl = `http://127.0.0.1:${upstream.address().port}/stream`;
+  try {
+    const response = await request(proxy.address().port, `/proxy?url=${encodeURIComponent(upstreamUrl)}`);
+    assert.equal(response.statusCode, 200);
+    assert.match(response.headers['content-type'], /^application\/vnd\.apple\.mpegurl/);
+    assert.match(response.body.toString('utf8'), /#EXTM3U/);
+  } finally {
+    await new Promise((resolve) => proxy.close(resolve));
+    await new Promise((resolve) => upstream.close(resolve));
+  }
+});

@@ -48,11 +48,18 @@ export function shouldShowSeriesQueue(mediaType, episodeCount) {
   return mediaType === 'series' && Number(episodeCount) > 0;
 }
 
+export function getEpisodeSeasonNumber(episode = {}) {
+  const value = episode?.seasonNumber;
+  if (value === 0 || value === '0') return 0;
+  const season = Number(value);
+  return Number.isFinite(season) ? season : 1;
+}
+
 export function getPlayerSeasonNumbers(episodes = []) {
   return Array.from(new Set(
     (Array.isArray(episodes) ? episodes : [])
-      .map((episode) => Number(episode?.seasonNumber || 1))
-      .filter((season) => Number.isFinite(season) && season > 0),
+      .map(getEpisodeSeasonNumber)
+      .filter((season) => Number.isFinite(season) && season >= 0),
   )).sort((left, right) => left - right);
 }
 

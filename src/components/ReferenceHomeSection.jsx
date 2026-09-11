@@ -1,5 +1,5 @@
-import { memo, useCallback, useMemo } from 'react';
-import { Bookmark, Check, ChevronRight, Play, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { Bookmark, Check, ChevronLeft, ChevronRight, Download, Play, X } from 'lucide-react';
 import DashboardTopBar from './DashboardTopBar.jsx';
 import { shouldResumeContinueWatching } from '../services/continueWatchingService.js';
 
@@ -60,8 +60,28 @@ function subtitle(item, { includeType = true } = {}) {
 }
 
 function heroTitle(item) {
-  const value = title(item).replace(/^\s*\([^)]*\)\s*[|:-]?\s*/i, '').trim();
+  const value = title(item)
+    .replace(/^\s*\([^)]*\)\s*[|:-]?\s*/i, '')
+    .replace(/^\s*(?:4k[-+]?a\+?|4k[-+]?amz|a\+|uhd|fhd|hd|apple\+?|amz|amazon|netflix|disney\+?)\s*[-:|]\s*/i, '')
+    .trim();
   return value.length > 54 ? `${value.slice(0, 51).trim()}…` : value;
+}
+
+function heroCandidates(movies, series, continueItems, live) {
+  const continueKeys = new Set(continueItems.map(contentIdentity));
+  const seen = new Set();
+  return [...movies, ...series, ...continueItems, ...live]
+    .filter((item) => {
+      if (!item || !title(item).trim() || !artwork(item) || !backdrop(item) || isPlaceholderLive(item)) return false;
+      const key = contentIdentity(item) || itemIdentity(item);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map((item) => ({ item, isContinue: continueKeys.has(contentIdentity(item)), score: (backdrop(item) !== artwork(item) ? 8 : 0) + (description(item) ? 3 : 0) + (rating(item) ? Number(rating(item)) : 0) + (item.type === 'movie' ? 3 : 0) }))
+    .sort((a, b) => (b.score - a.score) || Number(a.isContinue) - Number(b.isContinue))
+    .map(({ item }) => item)
+    .slice(0, 8);
 }
 
 function description(item) {
@@ -207,7 +227,11 @@ function selectHero(movies, series, continueItems, live) {
   const consider = (item, typeBoost = 0) => {
     if (!item || !artwork(item)) return;
     const hasDedicatedBackdrop = backdrop(item) !== artwork(item);
-    const score = typeBoost + (hasDedicatedBackdrop ? 8 : 0) + (description(item) ? 3 : 0) + (title(item).length <= 54 ? 1 : 0);
+    const score = typeBoost
+      + (hasDedicatedBackdrop ? 8 : 0)
+      + (description(item) ? 3 : 0)
+      + (rating(item) ? 2 : 0)
+      + (title(item).length <= 54 ? 1 : 0);
     if (score > bestScore) {
       best = item;
       bestScore = score;
@@ -232,6 +256,45 @@ function latestEpisodes(series) {
   return result;
 }
 
+function itemIdentity(item) {
+  return String(item?.id || item?.streamId || item?.metadata?.xtreamId || title(item)).trim().toLowerCase();
+}
+
+function contentIdentity(item) {
+  return title(item)
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/\b(?:s\d{1,2}e\d{1,2}|\d{4})\b/gi, ' ')
+    .replace(/[^a-z0-9]+/gi, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function isPlaceholderLive(item) {
+  const value = `${title(item)} ${liveProgram(item)}`.toLowerCase();
+  return value.includes('no event streaming')
+    || value.includes('8k exclusive')
+    || value.includes('fanatiz ppv')
+    || value.includes('test channel')
+    || value.includes('placeholder');
+}
+
+function rankedLiveItems(live) {
+  const seen = new Set();
+  const useful = live.filter((item) => !isPlaceholderLive(item));
+  return [...useful]
+    .sort((a, b) => {
+      const score = (item) => Number(item?.metadata?.viewers || item?.metadata?.viewerCount || item?.metadata?.priority || 0);
+      return score(b) - score(a);
+    })
+    .filter((item) => {
+      const key = contentIdentity(item) || itemIdentity(item);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, HOME_LIMITS.live);
+}
+
 function ReferenceHomeSection({
   user,
   profileAvatar,
@@ -239,6 +302,8 @@ function ReferenceHomeSection({
   series,
   live,
   continueItems,
+  favorites = [],
+  downloads = [],
   onPlay,
   onSelectMovie,
   onSelectSeries,
@@ -246,18 +311,69 @@ function ReferenceHomeSection({
   onOpenAccount,
   onOpenPremium,
   onToggleFavorite,
+  onDownload,
   onRemoveContinue,
   isFavorite,
   onViewSection,
 }) {
   const handlers = useMemo(() => ({ onPlay, onSelectMovie, onSelectSeries }), [onPlay, onSelectMovie, onSelectSeries]);
-  const hero = useMemo(() => selectHero(movies, series, continueItems, live), [continueItems, live, movies, series]);
+  const heroItems = useMemo(() => heroCandidates(movies, series, continueItems, live), [continueItems, live, movies, series]);
+  const [heroIndex, setHeroIndex] = useState(0);
+  const [heroPaused, setHeroPaused] = useState(false);
+  useEffect(() => setHeroIndex(0), [heroItems]);
+  useEffect(() => {
+    if (heroPaused || heroItems.length < 2) return undefined;
+    const timer = window.setInterval(() => setHeroIndex((current) => (current + 1) % heroItems.length), 8000);
+    return () => window.clearInterval(timer);
+  }, [heroItems.length, heroPaused]);
+  const hero = heroItems[heroIndex] || selectHero(movies, series, continueItems, live);
+  const heroRailItems = useMemo(() => heroItems.length
+    ? [0, 1, 2].map((offset) => ({ item: heroItems[(heroIndex + offset) % heroItems.length], index: (heroIndex + offset) % heroItems.length }))
+    : [], [heroIndex, heroItems]);
   const heroArt = backdrop(hero);
   const heroIsFavorite = hero ? isFavorite?.(hero) : false;
   const continueCards = useMemo(() => continueItems.slice(0, HOME_LIMITS.continue), [continueItems]);
-  const liveCards = useMemo(() => live.slice(0, HOME_LIMITS.live), [live]);
-  const movieCards = useMemo(() => movies.slice(0, HOME_LIMITS.movies), [movies]);
+  const liveCards = useMemo(() => rankedLiveItems(live), [live]);
+  const movieCards = useMemo(() => {
+    const seen = new Set();
+    return movies.filter((item) => {
+      const key = contentIdentity(item) || itemIdentity(item);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, HOME_LIMITS.movies);
+  }, [movies]);
   const episodeCards = useMemo(() => latestEpisodes(series), [series]);
+  const seriesCards = useMemo(() => {
+    const seen = new Set();
+    return series.filter((item) => {
+      const key = contentIdentity(item) || itemIdentity(item);
+      if (!key || seen.has(key) || !artwork(item)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, HOME_LIMITS.movies);
+  }, [series]);
+  const watchlistCards = useMemo(() => favorites.slice(0, HOME_LIMITS.movies), [favorites]);
+  const downloadedCards = useMemo(() => downloads.filter((item) => ['downloaded', 'completed'].includes(item.status)).slice(0, HOME_LIMITS.movies), [downloads]);
+  const recommendedCards = useMemo(() => {
+    // Keep this row meaningfully different from Recently Added and Watchlist.
+    // Prefer series when available, then movies, while excluding anything the
+    // user is already watching, favorited, or has just seen in the movie row.
+    const excluded = new Set([
+      ...continueItems.map(contentIdentity),
+      ...favorites.map(contentIdentity),
+      ...movieCards.map(contentIdentity),
+      ...seriesCards.map(contentIdentity),
+    ]);
+    const candidates = [...series, ...movies];
+    const seen = new Set();
+    return candidates.filter((item) => {
+      const key = contentIdentity(item) || itemIdentity(item);
+      if (!key || excluded.has(key) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, HOME_LIMITS.movies);
+  }, [continueItems, favorites, movieCards, movies, series, seriesCards]);
   const open = useCallback((item) => openItem(item, handlers), [handlers]);
   const view = useCallback((section) => () => onViewSection?.(section), [onViewSection]);
 
@@ -279,8 +395,19 @@ function ReferenceHomeSection({
                 {heroIsFavorite ? <Check size={18} /> : <Bookmark size={18} />} Watchlist
               </button>
             ) : null}
+            {hero && hero.type !== 'live' && onDownload ? <button type="button" className="reference-list reference-download" onClick={() => onDownload(hero)}><Download size={18} /> Download</button> : null}
           </div>
         </div>
+        {heroItems.length > 1 ? (
+          <div className="reference-hero-controls" onMouseEnter={() => setHeroPaused(true)} onMouseLeave={() => setHeroPaused(false)}>
+            <button type="button" onClick={() => setHeroIndex((heroIndex - 1 + heroItems.length) % heroItems.length)} aria-label="Previous featured item"><ChevronLeft size={16} /></button>
+            {heroItems.map((item, index) => <button key={itemIdentity(item)} type="button" className={index === heroIndex ? 'is-active' : ''} onClick={() => setHeroIndex(index)} aria-label={`Show featured item ${index + 1}`} />)}
+            <button type="button" onClick={() => setHeroIndex((heroIndex + 1) % heroItems.length)} aria-label="Next featured item"><ChevronRight size={16} /></button>
+          </div>
+        ) : null}
+        <aside className="reference-hero-rail" aria-label="Featured picks">
+          {heroRailItems.map(({ item, index }, railIndex) => <button key={`rail:${itemIdentity(item)}:${railIndex}`} type="button" className={index === heroIndex ? 'is-active' : ''} onClick={() => setHeroIndex(index)}><span style={{ backgroundImage: `url("${artwork(item)}")` }} /><strong>{heroTitle(item)}</strong><small>{rating(item) ? `★ ${rating(item)}` : subtitle(item)}</small></button>)}
+        </aside>
       </section>
 
       <Row title="Continue Watching" variant="continue" emptyMessage={continueCards.length ? '' : 'Start watching a movie or episode and it will appear here.'}>
@@ -296,29 +423,36 @@ function ReferenceHomeSection({
       </Row>
 
       {liveCards.length ? (
-        <Row title="Live Now" variant="live" onViewAll={view('live')}>
+        <Row title="Trending Live TV" variant="live" onViewAll={view('live')}>
           {liveCards.map((item) => <LiveCard key={item.id} item={item} onOpen={open} />)}
         </Row>
       ) : null}
 
       {movieCards.length ? (
-        <Row title="Trending Movies" variant="posters" onViewAll={view('movie')}>
+        <Row title="New Movies" variant="posters" onViewAll={view('movie')}>
           {movieCards.map((item) => <PosterCard key={item.id} item={item} onOpen={open} />)}
         </Row>
       ) : null}
 
-      {episodeCards.length ? (
-        <Row title="New Episodes" variant="episodes" onViewAll={view('series')}>
-          {episodeCards.map(({ show, episode }) => (
-            <LandscapeCard
-              key={`${show.id}:${episode.id}`}
-              item={{ ...episode, seriesTitle: show.title, coverUrl: episode.coverUrl || artwork(show), type: 'series' }}
-              detail={`S${episode.seasonNumber || 1} E${episode.episodeNumber || 1}${episode.episodeTitle ? ` • ${episode.episodeTitle}` : ''}`}
-              onOpen={() => onSelectSeries?.(show)}
-            />
-          ))}
+      {seriesCards.length ? (
+        <Row title="Series Worth Watching" variant="posters" onViewAll={view('series')}>
+          {seriesCards.map((item) => <PosterCard key={`series:${itemIdentity(item)}`} item={item} onOpen={open} />)}
+        </Row>
+      ) : episodeCards.length ? (
+        <Row title="Series Worth Watching" variant="episodes" onViewAll={view('series')}>
+          {episodeCards.map(({ show, episode }) => <LandscapeCard key={`${show.id}:${episode.id}`} item={{ ...episode, seriesTitle: show.title, coverUrl: episode.coverUrl || artwork(show), type: 'series' }} detail={`S${episode.seasonNumber || 1} E${episode.episodeNumber || 1}${episode.episodeTitle ? ` • ${episode.episodeTitle}` : ''}`} onOpen={() => onSelectSeries?.(show)} />)}
         </Row>
       ) : null}
+
+      {watchlistCards.length ? <Row title="Watchlist" variant="posters" onViewAll={view('favorites')}>
+        {watchlistCards.map((item) => <PosterCard key={`watchlist:${item.id}`} item={item} onOpen={open} />)}
+      </Row> : null}
+      {recommendedCards.length ? <Row title="Top Picks" variant="posters" onViewAll={view('movie')}>
+        {recommendedCards.map((item) => <PosterCard key={`recommended:${item.id}`} item={item} onOpen={open} />)}
+      </Row> : null}
+      {downloadedCards.length ? <Row title="Recently Downloaded" variant="posters" onViewAll={view('downloads')}>
+        {downloadedCards.map((item) => <PosterCard key={`download:${item.id}`} item={item} onOpen={open} />)}
+      </Row> : null}
     </section>
   );
 }

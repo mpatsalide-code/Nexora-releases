@@ -469,9 +469,9 @@ export default function FavoritesSection({
               : 'Save Movies, Series and Live TV and they’ll appear here.'}
           </p>
           {onBrowse ? (
-            <button type="button" className="watchlist-browse-button" onClick={onBrowse}>
+            <button type="button" className="watchlist-browse-button" onClick={() => onBrowse(activeFilter === 'series' ? 'series' : activeFilter === 'live' ? 'live' : 'movie')}>
               <Film size={15} />
-              Browse Movies
+              {activeFilter === 'series' ? 'Browse Series' : activeFilter === 'live' ? 'Browse Live TV' : 'Browse Movies'}
             </button>
           ) : null}
         </div>

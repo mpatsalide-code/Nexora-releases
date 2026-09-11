@@ -38,9 +38,25 @@ jobs:
       - run: npm ci && npm test && npm run build
       - run: npm pkg set version="${{ inputs.version }}"
       - name: Require production Apple signing
-        if: inputs.channel == 'stable' && (secrets.APPLE_CERTIFICATE == '' || secrets.APPLE_ID == '' || secrets.APPLE_APP_SPECIFIC_PASSWORD == '')
-        run: echo 'BLOCKED — APPLE SIGNING CONFIGURATION REQUIRED' && exit 1
-      - run: npm run dist:mac
+        if: inputs.channel == 'stable'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_ID" ] || [ -z "$APPLE_APP_SPECIFIC_PASSWORD" ]; then
+            echo 'BLOCKED — APPLE SIGNING CONFIGURATION REQUIRED'
+            exit 1
+          fi
+      - name: Package macOS build
+        env:
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+        run: |
+          if [ "$RELEASE_CHANNEL" = "beta" ]; then
+            CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist:mac:unsigned
+          else
+            npm run dist:mac
+          fi
       - run: mkdir -p release && shasum -a 256 dist/* > release/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with: { name: macos-artifacts, path: 'dist/*' }
@@ -57,9 +73,14 @@ jobs:
       - run: npm ci; npm test; npm run build
       - run: npm pkg set version="${{ inputs.version }}"
       - name: Require production Windows signing
-        if: inputs.channel == 'stable' && secrets.WINDOWS_CERTIFICATE == ''
+        if: inputs.channel == 'stable'
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
         shell: pwsh
-        run: Write-Error 'BLOCKED — WINDOWS SIGNING CONFIGURATION REQUIRED'
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE)) {
+            Write-Error 'BLOCKED — WINDOWS SIGNING CONFIGURATION REQUIRED'
+          }
       - run: npm run dist:win:x64
       - run: Get-ChildItem dist | Get-FileHash -Algorithm SHA256 | Out-File dist/SHA256SUMS
       - uses: actions/upload-artifact@v4

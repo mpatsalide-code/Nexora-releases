@@ -6,11 +6,11 @@ import {
   shouldHidePlayerChrome,
 } from './playerChromeModel.js';
 
-test('Player controls use a single five-second inactivity delay', () => {
-  assert.equal(PLAYER_CONTROLS_HIDE_DELAY_MS, 5000);
+test('Player controls use a single ten-second inactivity delay', () => {
+  assert.equal(PLAYER_CONTROLS_HIDE_DELAY_MS, 10000);
   assert.equal(shouldAutoHidePlayerChrome({ playing: true }), true);
-  assert.equal(shouldHidePlayerChrome({ playing: true, deadline: 5000, now: 4999 }), false);
-  assert.equal(shouldHidePlayerChrome({ playing: true, deadline: 5000, now: 5000 }), true);
+  assert.equal(shouldHidePlayerChrome({ playing: true, deadline: 10000, now: 9999 }), false);
+  assert.equal(shouldHidePlayerChrome({ playing: true, deadline: 10000, now: 10000 }), true);
 });
 
 test('paused playback and open overlays keep Player chrome visible', () => {

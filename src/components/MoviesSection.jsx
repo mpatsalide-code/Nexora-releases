@@ -1,8 +1,8 @@
+import CatalogArtwork from './CatalogArtwork.jsx';
 import { AlertTriangle, Film, Heart, Search, Star } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCatalogSearch } from '../hooks/useCatalogSearch.js';
 import { useDebounce } from '../hooks/useDebounce.js';
-import { getCachedAssetUrl, isAssetUrlFailed, markAssetUrlFailed, proxifyAssetUrl } from '../services/proxyClient.js';
 import { getFavoriteKey } from '../services/userDataService.js';
 import AnimatedSearchField from './AnimatedSearchField.jsx';
 import CategorySelector from './CategorySelector.jsx';
@@ -72,18 +72,6 @@ function getLanguages(item) {
   return Array.from(new Set(labels.map((value) => String(value || '').trim()).filter(Boolean)));
 }
 
-function getArtworkUrl(item) {
-  return String(
-    item?.customCoverUrl ||
-    item?.coverUrl ||
-    item?.posterUrl ||
-    item?.logoUrl ||
-    item?.imageUrl ||
-    item?.thumbnailUrl ||
-    item?.metadata?.providerApiArtworkUrl ||
-    '',
-  ).trim();
-}
 
 function getSearchText(item) {
   return [
@@ -98,45 +86,7 @@ function createSearchDocument(item, index) {
   return { id: index, title: getTitle(item).toLowerCase(), text: getSearchText(item) };
 }
 
-const MovieArtwork = memo(function MovieArtwork({ item }) {
-  const artworkUrl = getArtworkUrl(item);
-  const [src, setSrc] = useState(() => (isAssetUrlFailed(artworkUrl) ? '' : getCachedAssetUrl(artworkUrl)));
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!artworkUrl || isAssetUrlFailed(artworkUrl)) {
-      setSrc('');
-      return () => { cancelled = true; };
-    }
-    setSrc(getCachedAssetUrl(artworkUrl));
-    proxifyAssetUrl(artworkUrl)
-      .then((nextUrl) => { if (!cancelled) setSrc(nextUrl || artworkUrl); })
-      .catch(() => { if (!cancelled) setSrc(artworkUrl); });
-    return () => { cancelled = true; };
-  }, [artworkUrl]);
-
-  if (!src) {
-    return (
-      <span className="movies-artwork-fallback" aria-label={`${getTitle(item)} has no poster`}>
-        <Film size={28} />
-        <small>{getTitle(item)}</small>
-      </span>
-    );
-  }
-
-  return (
-    <img
-      src={src}
-      alt=""
-      loading="lazy"
-      decoding="async"
-      onError={() => {
-        markAssetUrlFailed(artworkUrl);
-        setSrc('');
-      }}
-    />
-  );
-});
+const MovieArtwork = CatalogArtwork;
 
 const MoviePosterCard = memo(function MoviePosterCard({ item, isFavorite, onOpen, onToggleFavorite }) {
   const title = getTitle(item);
@@ -344,7 +294,6 @@ function MoviesSection({
         </div>
 
         <div className="movies-filters" aria-label="Movie filters">
-          <CategorySelector categories={categoryGroups} value={category} onChange={setCategory} label="Movie" />
           {yearOptions.length ? (
             <label>
               <span className="sr-only">Year</span>
@@ -376,6 +325,9 @@ function MoviesSection({
           ) : null}
         </div>
       </header>
+      <div className="catalog-browser-layout">
+          <CategorySelector categories={categoryGroups} value={category} onChange={setCategory} label="Movie" />
+      <div className="catalog-browser-content">
 
       {showLoading ? (
         <div className="movies-state movies-loading-state" role="status">
@@ -443,6 +395,8 @@ function MoviesSection({
           ) : null}
         </>
       )}
+      </div>
+      </div>
     </section>
   );
 }

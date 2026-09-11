@@ -1,9 +1,9 @@
+import CatalogArtwork from './CatalogArtwork.jsx';
 import { Heart, Play, RadioTower, Search, Tv } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCatalogSearch } from '../hooks/useCatalogSearch.js';
 import { useDebounce } from '../hooks/useDebounce.js';
-import { getCachedAssetUrl, isAssetUrlFailed, markAssetUrlFailed, proxifyAssetUrl } from '../services/proxyClient.js';
 import { fetchXtreamEpg } from '../services/xtreamService.js';
 import { formatEpgTimeRange, getMediaEpgWindow } from '../services/epgService.js';
 import { getFavoriteKey } from '../services/userDataService.js';
@@ -13,12 +13,10 @@ import CategorySelector from './CategorySelector.jsx';
 const ROW_HEIGHT = 68;
 const EPG_FETCH_CONCURRENCY = 3;
 const EPG_UI_TIMEOUT_MS = 8000;
+const LIVE_VISIBLE_BATCH = 100;
 const EMPTY_ARRAY = [];
 const searchTextCache = new WeakMap();
 
-function getArtworkUrl(item) {
-  return item?.logoUrl || item?.coverUrl || item?.posterUrl || item?.metadata?.epgIconUrl || '';
-}
 
 function getCategory(item) {
   return item?.metadata?.liveCategory || item?.metadata?.displayCategory || item?.subtitle || item?.category || '';
@@ -67,40 +65,7 @@ async function runWithConcurrencyLimit(jobs, limit) {
   await Promise.all(workers);
 }
 
-const LiveArtwork = memo(function LiveArtwork({ item, className = '' }) {
-  const artworkUrl = getArtworkUrl(item);
-  const [src, setSrc] = useState(() => (isAssetUrlFailed(artworkUrl) ? '' : getCachedAssetUrl(artworkUrl)));
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!artworkUrl || isAssetUrlFailed(artworkUrl)) {
-      setSrc('');
-      return () => { cancelled = true; };
-    }
-    setSrc(getCachedAssetUrl(artworkUrl));
-    proxifyAssetUrl(artworkUrl)
-      .then((next) => { if (!cancelled) setSrc(next || artworkUrl); })
-      .catch(() => { if (!cancelled) setSrc(artworkUrl); });
-    return () => { cancelled = true; };
-  }, [artworkUrl]);
-
-  if (!src) {
-    return <span className={`live-tv-art-fallback ${className}`} aria-hidden="true"><Tv size={20} /></span>;
-  }
-  return (
-    <img
-      className={className}
-      src={src}
-      alt=""
-      loading="lazy"
-      decoding="async"
-      onError={() => {
-        markAssetUrlFailed(artworkUrl);
-        setSrc('');
-      }}
-    />
-  );
-});
+const LiveArtwork = (props) => <CatalogArtwork {...props} live />;
 
 const LiveChannelRow = memo(function LiveChannelRow({
   item,
@@ -152,6 +117,7 @@ function LiveTvSection({
   const [activeCategory, setActiveCategory] = useState('all');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState('');
+  const [visibleChannelCount, setVisibleChannelCount] = useState(LIVE_VISIBLE_BATCH);
   const [remoteItems, setRemoteItems] = useState(null);
   const [remoteTotal, setRemoteTotal] = useState(totalCount);
   const remoteOffsetRef = useRef(0);
@@ -216,6 +182,7 @@ function LiveTvSection({
   }, [categoryIds, categoryItems, items, normalizedQuery, remoteItems, resultIndexes, workerAvailable]);
 
   const filteredIds = useMemo(() => new Set(filteredItems.map((item) => item.id)), [filteredItems]);
+  const visibleItems = useMemo(() => filteredItems.slice(0, visibleChannelCount), [filteredItems, visibleChannelCount]);
   const itemById = useMemo(() => new Map((remoteItems || items).map((item) => [item.id, item])), [items, remoteItems]);
   const selectedChannel = selectedId && filteredIds.has(selectedId)
     ? itemById.get(selectedId)
@@ -227,28 +194,31 @@ function LiveTvSection({
 
   useEffect(() => {
     setSelectedId('');
+    setVisibleChannelCount(LIVE_VISIBLE_BATCH);
     listRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   }, [activeCategory, deferredQuery]);
 
   const rowVirtualizer = useVirtualizer({
-    count: filteredItems.length,
+    count: visibleItems.length,
     getScrollElement: () => listRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 8,
   });
   const virtualRows = rowVirtualizer.getVirtualItems();
+  const pagingRef = useRef(false);
   useEffect(() => {
     const last = virtualRows[virtualRows.length - 1];
     const availableTotal = remoteItems ? remoteTotal : totalCount;
-    if (last && last.index >= filteredItems.length - 24 && filteredItems.length < availableTotal) {
+    if (!pagingRef.current && last && last.index >= filteredItems.length - 24 && filteredItems.length < availableTotal) {
       if (remoteItems && onCatalogQuery) {
+        pagingRef.current = true;
         onCatalogQuery({ type: 'live', search: normalizedQuery, filters: { categoryId: activeCategory !== 'all' ? activeCategory : undefined }, sort: 'title', offset: remoteOffsetRef.current })
           .then((result) => {
             if (result?.stale) return;
             const page = Array.isArray(result?.items) ? result.items : [];
-            if (page.length) { remoteOffsetRef.current += page.length; setRemoteItems((current) => [...(current || []), ...page].slice(-1200)); }
+            if (page.length) { remoteOffsetRef.current += page.length; setRemoteItems((current) => [...(current || []), ...page]); }
             setRemoteTotal(Number(result?.total || 0));
-          }).catch((error) => setRangeError({ offset: remoteOffsetRef.current, error: error?.message || 'This range could not be loaded.' }));
+          }).catch((error) => setRangeError({ offset: remoteOffsetRef.current, error: error?.message || 'This range could not be loaded.' })).finally(() => { pagingRef.current = false; });
       } else onLoadMore?.();
     }
   }, [activeCategory, filteredItems.length, normalizedQuery, onCatalogQuery, onLoadMore, remoteItems, remoteTotal, totalCount, virtualRows]);
@@ -340,26 +310,27 @@ function LiveTvSection({
         />
       </header>
 
+      <div className="catalog-browser-layout">
       <CategorySelector categories={categories} value={activeCategory} onChange={setActiveCategory} label="Live TV" className="live-tv-categories" />
 
       <div className="live-tv-workspace">
         <section className="live-tv-list-panel" aria-label="Live channels">
           <header>
             <div><RadioTower size={15} /><strong>{selectedCategory?.name || 'All Channels'}</strong></div>
-          <span>{isBusy ? 'Searching…' : `${filteredItems.length.toLocaleString()} of ${(remoteItems ? remoteTotal : totalCount).toLocaleString()} channels`}</span>
+          <span>{isBusy ? 'Searching…' : `${visibleItems.length.toLocaleString()} of ${filteredItems.length.toLocaleString()} loaded · ${(remoteItems ? remoteTotal : totalCount).toLocaleString()} total`}</span>
           </header>
           {rangeError ? <div className="catalog-range-error" role="alert">Range {rangeError.offset.toLocaleString()} failed. <button type="button" onClick={() => {
             const offset = rangeError.offset;
             setRangeError(null);
             onCatalogQuery?.({ type: 'live', search: normalizedQuery, filters: { categoryId: activeCategory !== 'all' ? activeCategory : undefined }, sort: 'title', offset })
-              .then((result) => { if (result?.stale) return; const page = Array.isArray(result?.items) ? result.items : []; setRemoteItems((current) => [...(current || []), ...page].slice(-1200)); remoteOffsetRef.current = offset + page.length; setRemoteTotal(Number(result?.total || 0)); })
+              .then((result) => { if (result?.stale) return; const page = Array.isArray(result?.items) ? result.items : []; setRemoteItems((current) => [...(current || []), ...page]); remoteOffsetRef.current = offset + page.length; setRemoteTotal(Number(result?.total || 0)); })
               .catch((error) => setRangeError({ offset, error: error?.message || 'This range could not be loaded.' }));
           }}>Retry range</button></div> : null}
           {filteredItems.length ? (
             <div className="live-tv-channel-list" ref={listRef} role="listbox" aria-label="Select a live channel">
               <div className="live-tv-channel-list-inner" style={{ height: rowVirtualizer.getTotalSize() }}>
                 {virtualRows.map((virtualRow) => {
-                  const item = filteredItems[virtualRow.index];
+                  const item = visibleItems[virtualRow.index];
                   if (!item) return null;
                   const programme = getMediaEpgWindow(item, epgById[item.id]).current;
                   return (
@@ -386,6 +357,11 @@ function LiveTvSection({
               )}
             </div>
           )}
+          {visibleItems.length < filteredItems.length ? (
+            <button type="button" className="live-tv-load-more" onClick={() => setVisibleChannelCount((count) => Math.min(count + LIVE_VISIBLE_BATCH, filteredItems.length))}>
+              Add more channels <span>+{Math.min(LIVE_VISIBLE_BATCH, filteredItems.length - visibleItems.length)}</span>
+            </button>
+          ) : null}
         </section>
 
         <aside className="live-tv-preview-panel" aria-label="Selected channel details">
@@ -436,6 +412,7 @@ function LiveTvSection({
             <div className="live-tv-empty-state"><Tv size={24} /><h2>Select a channel</h2></div>
           )}
         </aside>
+      </div>
       </div>
     </section>
   );

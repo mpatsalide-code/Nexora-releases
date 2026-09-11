@@ -108,9 +108,20 @@ function getFirstExecutableCandidate(candidates) {
   return '';
 }
 
+function resolveNativePlayerRuntime() {
+  const executablePath = getFirstExecutableCandidate(getBundledMpvCandidates());
+  return executablePath
+    ? { available: true, executablePath, environment: appEnvironment() }
+    : { available: false, executablePath: '', environment: appEnvironment(), reason: 'Bundled mpv runtime was not found in this Nexora build.' };
+}
+
+function appEnvironment() {
+  return process.resourcesPath && process.resourcesPath !== process.cwd() ? 'packaged' : 'development';
+}
+
 function getAdvancedPlaybackSupport() {
-  const bundledMpv = getFirstExecutableCandidate(getBundledMpvCandidates());
-  if (bundledMpv) {
+  const runtime = resolveNativePlayerRuntime();
+  if (runtime.available) {
     return {
       ok: true,
       supported: true,
@@ -118,6 +129,7 @@ function getAdvancedPlaybackSupport() {
       mode: 'bundled',
       platform: process.platform,
       message: 'Nexora Player is available.',
+      executablePath: undefined,
       capabilities: {
         commands: true,
         audioTracks: true,
@@ -134,7 +146,7 @@ function getAdvancedPlaybackSupport() {
     mode: 'bundled',
     platform: process.platform,
     message: MPV_MISSING_MESSAGE,
-    reason: 'Bundled mpv runtime was not found in this Nexora build.',
+    reason: runtime.reason,
   };
 }
 
@@ -147,7 +159,9 @@ function logMpvLifecycle(label, details = {}) {
 
 function classifyError(message = '') {
   const text = String(message || '').toLowerCase();
-  if (text.includes('mpv') && (text.includes('not found') || text.includes('spawn') || text.includes('enoent'))) return MPV_MISSING_MESSAGE;
+  if (text.includes('dyld') || text.includes('lc_rpath') || text.includes('code signature')) return 'PLAYER_RUNTIME_DYLD_FAILURE';
+  if (text.includes('enoent') || text.includes('no such file') || text.includes('runtime was not found')) return 'PLAYER_RUNTIME_MISSING';
+  if (text.includes('spawn')) return 'PLAYER_SPAWN_FAILED';
   if (text.includes('vlc') && (text.includes('not found') || text.includes('spawn') || text.includes('enoent'))) return VLC_MISSING_MESSAGE;
   if (text.includes('403') || text.includes('forbidden')) return '403 Forbidden: the provider blocked this stream or the account is not allowed to access it.';
   if (text.includes('404') || text.includes('not found')) return '404 Not Found: the provider lists this item, but the stream URL is dead.';
@@ -651,4 +665,4 @@ async function launchExternalPlayer({ url, player = 'mpv', strict = false }) {
   };
 }
 
-module.exports = { PlaybackManager, launchExternalPlayer };
+module.exports = { PlaybackManager, launchExternalPlayer, resolveNativePlayerRuntime };

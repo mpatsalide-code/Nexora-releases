@@ -152,7 +152,7 @@ function getSeriesYear(series) {
 function getSeriesMetadataParts(series, selectedVersion, versions, seasons, episodes) {
   return [
     getSeriesYear(series),
-    firstValue(series?.metadata?.rating, series?.metadata?.ageRating, series?.metadata?.mpaa, series?.sourceItem?.metadata?.rating),
+    firstValue(series?.rating, series?.voteAverage, series?.metadata?.rating, series?.metadata?.voteAverage, series?.metadata?.ageRating, series?.metadata?.mpaa, series?.sourceItem?.rating, series?.sourceItem?.metadata?.rating),
     seasons.length ? `${seasons.length} season${seasons.length === 1 ? '' : 's'}` : '',
     episodes.length ? `${episodes.length} episode${episodes.length === 1 ? '' : 's'}` : '',
     firstValue(series?.metadata?.genre, series?.sourceItem?.metadata?.genre, series?.category),

@@ -76,6 +76,9 @@ function sanitizeDownloadPayload(payload = {}) {
   const safePayload = sanitizePayload(payload);
   return {
     ...safePayload,
+    profileId: safeString(safePayload.profileId, 240),
+    accountId: safeString(safePayload.accountId, 240),
+    sourceId: safeString(safePayload.sourceId, 240),
     ownerId: safeString(safePayload.ownerId, 240),
     url: safeHttpUrl(safePayload.url),
     contentType: safeString(safePayload.contentType, 120),
@@ -95,6 +98,18 @@ const nexoraApi = Object.freeze({
   getAppInfo: () => ipcRenderer.invoke('nexora:app-info'),
   relaunchApp: () => ipcRenderer.invoke('nexora:relaunch-app'),
   cacheGet: () => ipcRenderer.invoke('nexora:cache:get'),
+  // Return the user cache with catalog records projected to the compact fields
+  // needed by the renderer. The main process owns the legacy cache parse so
+  // the renderer never receives the vault/raw cache graph.
+  cacheGetUserData: () => ipcRenderer.invoke('nexora:cache:get-user-data'),
+  catalog: Object.freeze({
+    refresh: (payload) => ipcRenderer.invoke('nexora:catalog:refresh', payload || {}),
+    getManifest: (identity) => ipcRenderer.invoke('nexora:catalog:manifest', identity || {}),
+    getCategories: (query) => ipcRenderer.invoke('nexora:catalog:categories', query || {}),
+    getItems: (query) => ipcRenderer.invoke('nexora:catalog:items', query || {}),
+    getItemById: (query) => ipcRenderer.invoke('nexora:catalog:item', query || {}),
+    dispose: (identity) => ipcRenderer.invoke('nexora:catalog:dispose', identity || {}),
+  }),
   cacheSet: (payload) => ipcRenderer.invoke('nexora:cache:set', sanitizePayload(payload)),
   // The structured-clone boundary removes prototypes. Catalog fields are
   // allow-listed and compacted again in main; avoiding JSON cloning here is
@@ -162,16 +177,19 @@ const nexoraApi = Object.freeze({
     safeString(downloadId, 240),
     safeString(ownerId, 240),
     0,
+    '',
   ),
-  retryDownloadWithGeneration: (downloadId, ownerId, generation = 0) => ipcRenderer.invoke(
+  retryDownloadWithGeneration: (downloadId, ownerId, generation = 0, profileId = '') => ipcRenderer.invoke(
     'nexora:download-retry',
     safeString(downloadId, 240),
     safeString(ownerId, 240),
     safeNumber(generation, 0, 0, Number.MAX_SAFE_INTEGER),
+    safeString(profileId, 240),
   ),
   cancelDownload: (mediaId, generation = 0) => ipcRenderer.invoke('nexora:download-cancel', safeString(mediaId, 256), safeNumber(generation, 0, 0, Number.MAX_SAFE_INTEGER)),
   pauseDownload: (mediaId, generation = 0) => ipcRenderer.invoke('nexora:download-pause', safeString(mediaId, 256), safeNumber(generation, 0, 0, Number.MAX_SAFE_INTEGER)),
   getDownloadStorageInfo: () => ipcRenderer.invoke('nexora:downloads:storage'),
+  estimateDownload: (payload = {}) => ipcRenderer.invoke('nexora:downloads:estimate', sanitizeDownloadPayload(payload)),
   inspectDownloadFiles: (downloadIds = []) => ipcRenderer.invoke(
     'nexora:downloads:inspect',
     (Array.isArray(downloadIds) ? downloadIds : []).slice(0, 500).map((downloadId) => safeString(downloadId, 240)),
@@ -181,8 +199,17 @@ const nexoraApi = Object.freeze({
   logRendererError: (detail) => ipcRenderer.invoke('nexora:log-renderer-error', safeString(detail, 8000)),
   confirmDialog: (payload) => ipcRenderer.invoke('nexora:dialog:confirm', sanitizePayload(payload)),
   revealPath: (filePath) => ipcRenderer.invoke('nexora:reveal-path', safeString(filePath, 4096)),
-  deleteDownloadFile: (downloadId) => ipcRenderer.invoke('nexora:delete-download-file', safeString(downloadId, 240)),
-  deleteAllDownloads: () => ipcRenderer.invoke('nexora:delete-all-downloads'),
+  deleteDownloadFile: (downloadId, scope = {}) => ipcRenderer.invoke(
+    'nexora:delete-download-file',
+    safeString(downloadId, 240),
+    safeString(scope.accountId || scope.ownerId, 240),
+    safeString(scope.profileId, 240),
+  ),
+  deleteAllDownloads: (scope = {}) => ipcRenderer.invoke(
+    'nexora:delete-all-downloads',
+    safeString(scope.accountId || scope.ownerId, 240),
+    safeString(scope.profileId, 240),
+  ),
   fetchUrl: (url, options) => ipcRenderer.invoke('nexora:fetch-url', safeHttpUrl(url), sanitizeFetchOptions(options)),
   proxyUrl: (url, options) => ipcRenderer.invoke('nexora:proxy-url', safeHttpUrl(url), sanitizeProxyOptions(options)),
   getLocalPlaybackUrl: (downloadId, ownerId) => ipcRenderer.invoke(

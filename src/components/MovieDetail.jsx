@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { CheckCircle2, Clock3, ChevronLeft, Heart, Languages, Users, X } from 'lucide-react';
+import { CheckCircle2, Clock3, ChevronLeft, Download, Heart, Languages, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { proxifyAssetUrl } from '../services/proxyClient.js';
 import { enrichMovieMetadata } from '../services/metadataEnrichmentService.js';
@@ -152,7 +152,7 @@ function getMovieYear(movie) {
 function getMovieMetadataParts(movie, selectedVersion, versions) {
   return [
     getMovieYear(movie),
-    firstValue(movie?.metadata?.rating, movie?.metadata?.ageRating, movie?.metadata?.mpaa, movie?.sourceItem?.metadata?.rating),
+    firstValue(movie?.rating, movie?.voteAverage, movie?.metadata?.rating, movie?.metadata?.voteAverage, movie?.metadata?.ageRating, movie?.metadata?.mpaa, movie?.sourceItem?.rating, movie?.sourceItem?.metadata?.rating),
     formatRuntime(firstValue(movie?.runtime, movie?.duration, movie?.durationSeconds, movie?.metadata?.runtime, movie?.metadata?.duration, movie?.metadata?.durationSeconds)),
     firstValue(movie?.metadata?.genre, movie?.sourceItem?.metadata?.genre, movie?.category),
     getMediaLanguageLabel(selectedVersion),
@@ -386,6 +386,7 @@ export default function MovieDetail({
   onSelectLanguage,
   isFavorite = false,
   onToggleFavorite,
+  onDownloadMovie,
 }) {
   const [selectedVersionId, setSelectedVersionId] = useState('');
   const [detailedMovie, setDetailedMovie] = useState(null);
@@ -649,6 +650,7 @@ export default function MovieDetail({
                     <Heart size={17} fill={isFavorite ? 'currentColor' : 'none'} /> {isFavorite ? 'In Watchlist' : 'Watchlist'}
                   </button>
                 ) : null}
+                {onDownloadMovie ? <button type="button" className="catalog-detail-list-button" onClick={() => onDownloadMovie(activeMovie || movie)}><Download size={17} /> Download</button> : null}
               </div>
             </div>
             <div className="catalog-detail-poster" aria-hidden="true">
