@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { episodesRepresentSameItem, getSeriesHydrationTarget } from './seriesNavigationContext.js';
+import { episodesRepresentSameItem, getSeriesHydrationTarget, mergeSeriesEpisodes } from './seriesNavigationContext.js';
 
 const xtream = { serverUrl: 'https://provider.invalid', username: 'user', password: 'secret' };
 
@@ -52,4 +52,16 @@ test('episode identity falls back to season and episode position', () => {
     { seasonNumber: 3, episodeNumber: 9 },
     { seasonNumber: 3, episodeNumber: 10 },
   ), false);
+});
+
+test('hydrated episodes extend a bounded current-season list without duplicates', () => {
+  const merged = mergeSeriesEpisodes(
+    [{ id: 's1e1', seasonNumber: 1, episodeNumber: 1 }],
+    [
+      { id: 's1e1-new', seasonNumber: 1, episodeNumber: 1 },
+      { id: 's2e1', seasonNumber: 2, episodeNumber: 1 },
+    ],
+  );
+
+  assert.deepEqual(merged.map(({ seasonNumber, episodeNumber }) => [seasonNumber, episodeNumber]), [[1, 1], [2, 1]]);
 });

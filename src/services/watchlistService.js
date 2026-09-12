@@ -15,6 +15,39 @@ export function getWatchlistType(item = {}) {
   return 'movie';
 }
 
+export function resolveWatchlistSeriesParent(item = {}, seriesShows = []) {
+  const candidates = Array.isArray(seriesShows) ? seriesShows.filter((show) => show?.type === 'series' && show.id) : [];
+  if (!candidates.length) return null;
+  const identityValues = new Set([
+    item.seriesId,
+    item.parentSeriesId,
+    item.metadata?.providerSeriesId,
+    item.metadata?.xtreamSeriesId,
+    item.sourceItem?.metadata?.providerSeriesId,
+    item.sourceItem?.metadata?.xtreamSeriesId,
+  ].map((value) => String(value || '').trim()).filter(Boolean));
+  const idMatch = candidates.find((show) => {
+    const showValues = new Set([
+      show.id,
+      show.metadata?.providerSeriesId,
+      show.metadata?.xtreamSeriesId,
+      ...(show.metadata?.providerSeriesIds || []),
+      ...((show.versions || []).map((version) => version.id)),
+      ...((show.versions || []).map((version) => version.metadata?.providerSeriesId || version.metadata?.xtreamSeriesId)),
+    ].map((value) => String(value || '').trim()).filter(Boolean));
+    return [...identityValues].some((value) => showValues.has(value));
+  });
+  if (idMatch) return idMatch;
+
+  const familyKey = getHistoryFamilyKey({
+    ...item,
+    type: 'series',
+    title: item.seriesTitle || item.title,
+  });
+  const familyMatches = candidates.filter((show) => getHistoryFamilyKey(show) === familyKey);
+  return familyMatches.length === 1 ? familyMatches[0] : null;
+}
+
 export function getWatchlistItemKey(item = {}) {
   return String(getFavoriteKey(item) || item?.id || item?.streamId || '').trim();
 }

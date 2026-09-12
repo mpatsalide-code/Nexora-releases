@@ -75,7 +75,7 @@ export function useUserData(ownerId = '') {
         const recoveredDownloads = (migrated.downloads || []).map((download) => {
           const status = String(download?.status || '').toLowerCase();
           return ['downloading', 'resuming', 'pausing'].includes(status)
-            ? { ...download, status: 'paused' }
+            ? { ...download, status: 'paused', speedBytesPerSecond: 0, downloadSpeedBytesPerSecond: 0, etaSeconds: null, transferState: 'paused' }
             : download;
         });
         const taggedPlaylists = (migrated.playlists || []).map((playlist) => ({ ...playlist, profileId: playlist.profileId || 'default' }));
@@ -152,6 +152,12 @@ export function useUserData(ownerId = '') {
             && (!event.sourceId || !download.sourceId || download.sourceId === event.sourceId))
         ));
 
+        const nextStatus = record?.status || (event.status === 'completed' ? 'downloaded' : event.status) || existing?.status || 'downloading';
+        const terminalOrPaused = ['paused', 'downloaded', 'completed', 'failed', 'cancelled'].includes(String(nextStatus).toLowerCase());
+        const hasRecordSpeed = record && Object.prototype.hasOwnProperty.call(record, 'speedBytesPerSecond');
+        const hasEventSpeed = Object.prototype.hasOwnProperty.call(event, 'speedBytesPerSecond');
+        const hasRecordEta = record && Object.prototype.hasOwnProperty.call(record, 'etaSeconds');
+        const hasEventEta = Object.prototype.hasOwnProperty.call(event, 'etaSeconds');
         const nextRecord = {
           ...(existing || {}),
           ...(record || {}),
@@ -160,7 +166,7 @@ export function useUserData(ownerId = '') {
           accountId: record?.accountId || event.accountId || event.ownerId || existing?.accountId || ownerId,
           profileId: record?.profileId || event.profileId || existing?.profileId || '',
           sourceId: record?.sourceId || event.sourceId || existing?.sourceId || '',
-          status: record?.status || (event.status === 'completed' ? 'downloaded' : event.status) || existing?.status || 'downloading',
+          status: nextStatus,
           storagePath: record?.storagePath || existing?.storagePath || '',
           fileSize: record?.fileSize || event.bytesDownloaded || existing?.fileSize || 0,
           bytesDownloaded: Number.isFinite(record?.bytesDownloaded)
@@ -174,20 +180,20 @@ export function useUserData(ownerId = '') {
               ? event.totalBytes
               : existing?.totalBytes || 0,
           error: record?.error || event.error || (event.status === 'failed' ? existing?.error || 'Download failed.' : existing?.error || ''),
-          speedBytesPerSecond: Number.isFinite(record?.speedBytesPerSecond)
-            ? record.speedBytesPerSecond
-            : Number.isFinite(event.speedBytesPerSecond)
-              ? event.speedBytesPerSecond
+          speedBytesPerSecond: terminalOrPaused ? 0 : hasRecordSpeed
+            ? (Number.isFinite(record.speedBytesPerSecond) ? record.speedBytesPerSecond : 0)
+            : hasEventSpeed
+              ? (Number.isFinite(event.speedBytesPerSecond) ? event.speedBytesPerSecond : 0)
               : existing?.speedBytesPerSecond || 0,
-          downloadSpeedBytesPerSecond: Number.isFinite(record?.downloadSpeedBytesPerSecond)
-            ? record.downloadSpeedBytesPerSecond
-            : Number.isFinite(event.downloadSpeedBytesPerSecond)
-              ? event.downloadSpeedBytesPerSecond
+          downloadSpeedBytesPerSecond: terminalOrPaused ? 0 : record && Object.prototype.hasOwnProperty.call(record, 'downloadSpeedBytesPerSecond')
+            ? (Number.isFinite(record.downloadSpeedBytesPerSecond) ? record.downloadSpeedBytesPerSecond : 0)
+            : Object.prototype.hasOwnProperty.call(event, 'downloadSpeedBytesPerSecond')
+              ? (Number.isFinite(event.downloadSpeedBytesPerSecond) ? event.downloadSpeedBytesPerSecond : 0)
               : existing?.downloadSpeedBytesPerSecond || 0,
-          etaSeconds: Number.isFinite(record?.etaSeconds)
-            ? record.etaSeconds
-            : Number.isFinite(event.etaSeconds)
-              ? event.etaSeconds
+          etaSeconds: terminalOrPaused ? null : hasRecordEta
+            ? (Number.isFinite(record.etaSeconds) ? record.etaSeconds : null)
+            : hasEventEta
+              ? (Number.isFinite(event.etaSeconds) ? event.etaSeconds : null)
               : existing?.etaSeconds || null,
           percent: record && Object.prototype.hasOwnProperty.call(record, 'percent') && record.percent == null
             ? null

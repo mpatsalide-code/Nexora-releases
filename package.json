@@ -1,6 +1,6 @@
 {
   "name": "nexora",
-  "version": "0.1.20-beta.5-manual.7",
+  "version": "0.1.20-beta.5-manual.8",
   "description": "Nexora desktop media player.",
   "main": "electron/main.cjs",
   "author": "Nexora",

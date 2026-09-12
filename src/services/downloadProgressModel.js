@@ -35,3 +35,26 @@ export function formatDownloadTransfer(download = {}, formatBytes = () => '') {
   if (!Number.isFinite(received) || received <= 0) return '';
   return `${formatBytes(received)}${total > 0 ? ` / ${formatBytes(total)}` : ''}`;
 }
+
+export function formatDownloadSpeed(value) {
+  const speed = Number(value);
+  return Number.isFinite(speed) && speed > 0 ? `${formatDownloadBytes(speed)}/s` : '';
+}
+
+export function formatDownloadEta(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return '';
+  if (value < 120) return `${Math.round(value)} sec left`;
+  const minutes = Math.max(1, Math.round(value / 60));
+  if (minutes < 60) return `${minutes} min left`;
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return `${hours}h${remainder ? ` ${remainder}m` : ''} left`;
+}
+
+export function getOfflineStorageBytes(downloads = []) {
+  return downloads.reduce((sum, item) => {
+    const value = Number(item?.fileSize || item?.bytesDownloaded || item?.downloadedBytes || item?.totalBytes || 0);
+    return sum + (Number.isFinite(value) && value > 0 ? value : 0);
+  }, 0);
+}

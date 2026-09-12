@@ -675,6 +675,9 @@ function sanitizeDownloadPayload(payload = {}) {
   return {
     mediaId: safeString(payload.mediaId, 240),
     downloadId: safeString(payload.downloadId, 240),
+    accountId: safeString(payload.accountId, 240),
+    profileId: safeString(payload.profileId, 240),
+    sourceId: safeString(payload.sourceId, 240),
     ownerId: safeString(payload.ownerId, 240),
     url: safeHttpUrl(payload.url),
     title: safeString(payload.title || 'Nexora download', 240),
@@ -1342,6 +1345,7 @@ function hasActiveNexoraPlusPackage(settings = {}) {
 }
 
 const activeDownloads = new Map();
+const { createTransferEstimator } = require('./download-progress-model.cjs');
 const localPlaybackGrants = new Map();
 const LOCAL_PLAYBACK_GRANT_TTL_MS = 2 * 60 * 60 * 1000;
 
@@ -2130,6 +2134,7 @@ async function downloadMedia(event, payload = {}) {
     sourceId: downloadPayload.sourceId || downloadPayload.playlistId || '',
     cancelled: false,
     paused: false,
+    estimator: createTransferEstimator(),
   });
   const sender = event?.sender;
   const onSenderDestroyed = () => {
@@ -2141,20 +2146,17 @@ async function downloadMedia(event, payload = {}) {
     const active = activeDownloads.get(jobId);
     const bytesDownloaded = Number(update?.bytesDownloaded || 0) || 0;
     const totalBytes = Number(update?.totalBytes || 0) || 0;
-    const now = Date.now();
-    let speedBytesPerSecond = null;
-    if (active && bytesDownloaded > 0 && active.lastProgressAt && now > active.lastProgressAt && bytesDownloaded >= active.lastProgressBytes) {
-      speedBytesPerSecond = Math.round((bytesDownloaded - active.lastProgressBytes) / ((now - active.lastProgressAt) / 1000));
-    }
+    const status = String(update?.status || update?.downloadRecord?.status || 'downloading').toLowerCase();
+    const telemetry = active
+      ? active.estimator.sample(bytesDownloaded, totalBytes, Date.now(), status)
+      : { speedBytesPerSecond: null, downloadSpeedBytesPerSecond: null, etaSeconds: null, transferState: 'unavailable' };
+    const speedBytesPerSecond = telemetry.speedBytesPerSecond;
     if (active) {
-      active.lastProgressAt = now;
       active.lastProgressBytes = bytesDownloaded;
       active.lastTotalBytes = totalBytes;
       if (Number.isFinite(update?.percent)) active.lastPercent = Math.max(0, Math.min(100, update.percent));
     }
-    const etaSeconds = speedBytesPerSecond > 0 && totalBytes > bytesDownloaded
-      ? Math.ceil((totalBytes - bytesDownloaded) / speedBytesPerSecond)
-      : null;
+    const etaSeconds = telemetry.etaSeconds;
     const enriched = {
       ...update,
       ownerId: downloadPayload.ownerId || '',
@@ -2164,10 +2166,11 @@ async function downloadMedia(event, payload = {}) {
       speedBytesPerSecond,
       downloadSpeedBytesPerSecond: speedBytesPerSecond,
       etaSeconds,
+      transferState: telemetry.transferState,
       jobId,
       generation,
       downloadRecord: update?.downloadRecord
-        ? { ...update.downloadRecord, speedBytesPerSecond, downloadSpeedBytesPerSecond: speedBytesPerSecond, etaSeconds }
+        ? { ...update.downloadRecord, speedBytesPerSecond, downloadSpeedBytesPerSecond: speedBytesPerSecond, etaSeconds, transferState: telemetry.transferState }
         : update?.downloadRecord,
     };
     return sendDownloadProgress(sender, enriched);

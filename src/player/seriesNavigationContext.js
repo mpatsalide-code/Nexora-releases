@@ -52,3 +52,12 @@ export function episodesRepresentSameItem(left, right) {
     && Number.isInteger(leftEpisode) && Number.isInteger(rightEpisode)
     && leftSeason === rightSeason && leftEpisode === rightEpisode;
 }
+
+export function mergeSeriesEpisodes(primary = [], secondary = []) {
+  const merged = [];
+  for (const episode of [...(Array.isArray(primary) ? primary : []), ...(Array.isArray(secondary) ? secondary : [])]) {
+    if (!episode || merged.some((existing) => episodesRepresentSameItem(existing, episode))) continue;
+    merged.push(episode);
+  }
+  return merged;
+}

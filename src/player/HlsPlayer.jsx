@@ -83,7 +83,7 @@ import { PlayerStateCard } from './PlayerShellState.jsx';
 import { runPlayerExitContract, waitForCleanupAcknowledgement } from './playerExitContract.js';
 import { getPlayerRecoveryModel } from './playerShellModel.js';
 import { consumeStartupRecovery, createStartupRecoveryState, shouldRecoverVODStartup } from './startupRecovery.js';
-import { episodesRepresentSameItem, getSeriesHydrationTarget } from './seriesNavigationContext.js';
+import { episodesRepresentSameItem, getSeriesHydrationTarget, mergeSeriesEpisodes } from './seriesNavigationContext.js';
 
 const STREAM_PROBE_CACHE_LIMIT = 80;
 const UI_LONG_TASK_REPORT_INTERVAL_MS = 15000;
@@ -1601,7 +1601,7 @@ const PlayerControlsPanel = memo(function PlayerControlsPanel({
             <Expand size={17} />
           </button>
           {onTogglePip ? <button type="button" className="player-icon-button" onClick={onTogglePip} aria-label="Picture in Picture" title="Picture in Picture"><PictureInPicture2 size={17} /></button> : null}
-          {onOpenStats ? <button type="button" className="player-icon-button" onClick={onOpenStats} aria-label="Stats for Nerds" title="Stats for Nerds">ⓘ</button> : null}
+          {onOpenStats ? <button type="button" className="player-icon-button" onClick={onOpenStats} aria-label="Stats for Nerds" title="Stats for Nerds"><Info size={17} /></button> : null}
         </div>
       </div>
     </div>
@@ -1972,9 +1972,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   );
   const canPersistProgress = media.type === 'movie' || media.type === 'series';
   const episodeList = useMemo(
-    () => (Array.isArray(media.seriesEpisodes) && media.seriesEpisodes.length
-      ? [...media.seriesEpisodes]
-      : [...hydratedSeriesEpisodes]).sort(episodeSort),
+    () => mergeSeriesEpisodes(media.seriesEpisodes, hydratedSeriesEpisodes).sort(episodeSort),
     [hydratedSeriesEpisodes, media.seriesEpisodes],
   );
   const currentSeasonNumber = getEpisodeSeasonNumber(
@@ -2030,14 +2028,23 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
   }, [audioSelections, media, providerAudioVersions]);
   useEffect(() => {
     let cancelled = false;
-    if (media.type !== 'series' || media.seriesEpisodes?.length) {
+    if (media.type !== 'series') {
       setHydratedSeriesEpisodes([]);
-      setSeriesNavigationStatus(media.type === 'series' ? 'ready' : 'idle');
+      setSeriesNavigationStatus('idle');
       return () => { cancelled = true; };
     }
     const series = getSeriesHydrationTarget(media);
     if (!series) {
-      setSeriesNavigationStatus('error');
+      setHydratedSeriesEpisodes([]);
+      setSeriesNavigationStatus(media.seriesEpisodes?.length ? 'ready' : 'error');
+      return () => { cancelled = true; };
+    }
+    // Continue Watching and bounded catalog rows can contain only the current
+    // season. Fetch the provider's complete episode map unless a prior player
+    // switch has explicitly marked the list as hydrated. The video starts
+    // independently; this request only enriches the navigation rail.
+    if (media.seriesNavigationComplete === true) {
+      setSeriesNavigationStatus('ready');
       return () => { cancelled = true; };
     }
     const version = selectedProviderAudioVersion || series;
@@ -3153,6 +3160,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
       seriesId: episode.seriesId || media.seriesId,
       seriesArtworkUrl: media.seriesArtworkUrl || getArtwork(media),
       seriesEpisodes: episodeList,
+      seriesNavigationComplete: media.seriesNavigationComplete === true || hydratedSeriesEpisodes.length > 0,
       resumeTime: options.resumeTime,
     });
   }, [episodeList, media, onChangeMedia, saveCurrentProgress]);
@@ -6504,7 +6512,7 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
           </PlayerOverlayPanel>
           </div>
         ) : null}
-        {statsOpen ? <div className="player-stats-overlay" role="dialog" aria-modal="true" aria-label="Stats for Nerds" onPointerDown={(event) => event.stopPropagation()}><button type="button" className="player-stats-close" onPointerDown={(event) => event.stopPropagation()} onClick={() => setStatsOpen(false)} aria-label="Close Stats for Nerds">×</button><h3>Stats for Nerds</h3>{playbackStats ? Object.entries(playbackStats).filter(([, value]) => value !== null && value !== undefined && value !== '').map(([label, value]) => <div key={label}><span>{label}</span><strong>{String(value)}</strong></div>) : null}</div> : null}
+        {statsOpen ? <div className="player-stats-overlay" role="dialog" aria-modal="true" aria-label="Stats for Nerds" onPointerDown={(event) => event.stopPropagation()}><button type="button" className="player-stats-close" onPointerDown={(event) => event.stopPropagation()} onClick={() => setStatsOpen(false)} aria-label="Close Stats for Nerds"><X size={17} /></button><h3>Stats for Nerds</h3>{playbackStats ? Object.entries(playbackStats).filter(([, value]) => value !== null && value !== undefined && value !== '').map(([label, value]) => <div key={label}><span>{label}</span><strong>{String(value)}</strong></div>) : null}</div> : null}
 
         {playerNotice ? (
           <div className="player-notice-backdrop" role="presentation" onClick={closePlayerNotice}>
@@ -6655,12 +6663,12 @@ export default function HlsPlayer({ user, media, settings = {}, isFavorite = fal
                     onChange={(event) => setSelectedEpisodeSeason(Number(event.target.value) || currentSeasonNumber)}
                   >
                     {availableSeasonNumbers.map((season) => (
-                      <option key={season} value={season}>Season {season}</option>
+                      <option key={season} value={season}>{season === 0 ? 'Specials' : `Season ${season}`}</option>
                     ))}
                   </select>
                 </label>
               ) : (
-                <span>Season {railSeasonNumber}</span>
+                <span>{railSeasonNumber === 0 ? 'Specials' : `Season ${railSeasonNumber}`}</span>
               )}
             </header>
             <div className="reference-player-episodes">

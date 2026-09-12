@@ -1,11 +1,11 @@
 import { motion } from 'framer-motion';
-import { AlertTriangle, Download, Film, HardDrive, Play, RefreshCw, Trash2, Tv, X } from 'lucide-react';
+import { AlertTriangle, Download, Film, FolderOpen, HardDrive, Pause, Play, RefreshCw, Trash2, Tv, X } from 'lucide-react';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { getCachedAssetUrl, isAssetUrlFailed, markAssetUrlFailed, proxifyAssetUrl } from '../services/proxyClient.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
 import { hasActiveNexoraPlusPackage } from '../services/userDataService.js';
 import { scheduleDownload } from '../services/downloadManager.js';
-import { formatDownloadBytes, formatDownloadTransfer, resolveDownloadProgress } from '../services/downloadProgressModel.js';
+import { formatDownloadBytes, formatDownloadEta, formatDownloadSpeed, formatDownloadTransfer, getOfflineStorageBytes, resolveDownloadProgress } from '../services/downloadProgressModel.js';
 
 const INITIAL_VISIBLE_COUNT = 80;
 const VISIBLE_BATCH_SIZE = 50;
@@ -20,15 +20,6 @@ function formatDuration(download) {
   const remainder = minutes % 60;
   if (!hours) return `${minutes}m`;
   return `${hours}h${remainder ? ` ${remainder}m` : ''}`;
-}
-
-function formatRemaining(seconds) {
-  const value = Number(seconds);
-  if (!Number.isFinite(value) || value <= 0) return '';
-  const minutes = Math.floor(value / 60);
-  const remainder = Math.round(value % 60);
-  if (!minutes) return `${remainder}s left`;
-  return `${minutes}m${remainder ? ` ${remainder}s` : ''} left`;
 }
 
 function getDownloadTitle(download) {
@@ -147,10 +138,10 @@ const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, o
   const canRetry = status.id === 'failed' && Boolean(window.nexora?.retryDownload);
   const transferText = isTransferVisible ? formatDownloadTransfer(download, formatDownloadBytes) : '';
   const speed = Number(download?.speedBytesPerSecond || download?.downloadSpeedBytesPerSecond);
-  const speedText = isTransferVisible && speed > 0
-    ? `${formatDownloadBytes(speed)}/s`
-    : '';
-  const etaText = isTransferVisible ? formatRemaining(download?.etaSeconds) : '';
+  const isPaused = status.id === 'paused';
+  const speedText = isTransferVisible && !isPaused ? formatDownloadSpeed(speed) : '';
+  const etaText = isTransferVisible && !isPaused ? formatDownloadEta(download?.etaSeconds) : '';
+  const stalledText = isActive && download?.transferState === 'stalled' ? 'Waiting for data…' : '';
 
   return (
     <article className={`downloads-row is-${status.tone}`}>
@@ -160,7 +151,7 @@ const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, o
         <strong>{title}</strong>
         <span>{getDownloadMetadata(download) || (download.type === 'episode' ? 'Episode' : 'Offline download')}</span>
         {status.id === 'failed' && download.error ? <small className="downloads-error-detail" title={download.error}>{download.error}</small> : null}
-        {transferText || speedText || etaText ? <small className="downloads-transfer-meta">{[transferText, speedText, etaText].filter(Boolean).join(' · ')}</small> : null}
+        {transferText || speedText || etaText || stalledText ? <small className="downloads-transfer-meta">{[transferText, speedText, etaText, stalledText].filter(Boolean).join(' · ')}</small> : null}
         <div className={`downloads-progress${progress == null ? ' is-indeterminate' : ''}`} role="progressbar" aria-label={`${title}: ${status.label}${progress == null ? ', progress unavailable' : `, ${Math.round(progress)}%`}`} aria-valuemin="0" aria-valuemax="100" {...(progress == null ? {} : { 'aria-valuenow': Math.round(progress) })}>
           <i style={progress == null ? undefined : { width: `${progress}%` }} />
         </div>
@@ -179,7 +170,7 @@ const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, o
             <Trash2 size={15} />
           </button>
         ) : isActive ? (
-          <><button type="button" className="downloads-cancel" onClick={() => onPause(download)} aria-label={`Pause download of ${title}`}>Ⅱ</button><button type="button" className="downloads-cancel" onClick={() => onCancel(download)} aria-label={`Cancel download of ${title}`}><X size={15} /></button></>
+          <><button type="button" className="downloads-cancel" onClick={() => onPause(download)} aria-label={`Pause download of ${title}`} title="Pause download"><Pause size={15} fill="currentColor" /></button><button type="button" className="downloads-cancel" onClick={() => onCancel(download)} aria-label={`Cancel download of ${title}`} title="Cancel download"><X size={15} /></button></>
         ) : status.id === 'paused' ? (
           <button type="button" className="downloads-retry" onClick={() => onRetry(download)} aria-label={`Resume download of ${title}`}><RefreshCw size={15} /></button>
         ) : canRetry ? (
@@ -187,7 +178,7 @@ const DownloadRow = memo(function DownloadRow({ download, fileState, editMode, o
             <RefreshCw size={15} />
           </button>
         ) : (
-          <><button type="button" className="downloads-play" onClick={() => onPlay(download)} disabled={!canPlay} aria-label={canPlay ? `Play ${title} offline` : `${title} is unavailable offline`}><Play size={15} fill="currentColor" /></button>{canPlay && download.storagePath ? <button type="button" className="downloads-play" onClick={() => onReveal(download)} aria-label={`Show ${title} in Finder`}>⌕</button> : null}</>
+          <><button type="button" className="downloads-play" onClick={() => onPlay(download)} disabled={!canPlay} aria-label={canPlay ? `Play ${title} offline` : `${title} is unavailable offline`} title={canPlay ? 'Play offline' : 'Unavailable offline'}><Play size={15} fill="currentColor" /></button>{canPlay && download.storagePath ? <button type="button" className="downloads-play" onClick={() => onReveal(download)} aria-label={`Show ${title} in Finder`} title="Show in Finder"><FolderOpen size={15} /></button> : null}</>
         )}
       </div>
     </article>
@@ -208,7 +199,7 @@ export default function DownloadsSection({ downloads = [], settings = {}, userId
     [...downloads].sort((left, right) => String(right.downloadedAt || '').localeCompare(String(left.downloadedAt || '')))
   ), [downloads]);
   const visibleDownloads = useMemo(() => sortedDownloads.slice(0, visibleCount), [sortedDownloads, visibleCount]);
-  const storageBytes = useMemo(() => downloads.reduce((sum, item) => sum + Number(item.fileSize || item.totalBytes || 0), 0), [downloads]);
+  const storageBytes = useMemo(() => getOfflineStorageBytes(downloads), [downloads]);
   const fileInspectionPayload = useMemo(() => JSON.stringify(downloads
     .filter((download) => COMPLETE_STATUSES.has(String(download.status || 'downloaded').toLowerCase()))
     .map((download) => download.id)), [downloads]);
@@ -320,7 +311,7 @@ export default function DownloadsSection({ downloads = [], settings = {}, userId
         <div>
           <span className="downloads-kicker"><Download size={14} /> Offline library</span>
           <h1>Downloads</h1>
-          <small>Downloaded media: {(storageBytes / (1024 ** 3)).toFixed(2)} GB</small>
+          <small>Offline storage used: {(storageBytes / (1024 ** 3)).toFixed(2)} GB</small>
           <p>
             {downloads.length} item{downloads.length === 1 ? '' : 's'}
             {stateCounts.downloading || stateCounts.resuming ? ` · ${(stateCounts.downloading || 0) + (stateCounts.resuming || 0)} active` : ''}

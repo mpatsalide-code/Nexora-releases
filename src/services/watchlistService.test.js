@@ -10,6 +10,7 @@ import {
   getWatchlistTitle,
   getWatchlistType,
   resolveWatchlistProgress,
+  resolveWatchlistSeriesParent,
 } from './watchlistService.js';
 import { toggleFavorite } from './userDataService.js';
 
@@ -31,6 +32,27 @@ test('Watchlist keeps the approved stable identity for a normalized Series favor
   assert.equal(getWatchlistItemKey(before), getWatchlistItemKey(after));
   assert.equal(getWatchlistTitle(after), 'North Shore (US)');
   assert.equal(getWatchlistType(after), 'series');
+});
+
+test('Watchlist Series resolves the canonical parent instead of the resume episode', () => {
+  const parent = {
+    id: 'series-parent',
+    type: 'series',
+    title: 'The Night Agent (2023) (US)',
+    metadata: { providerSeriesId: '42' },
+    episodes: [{ id: 'episode-1', seasonNumber: 1, episodeNumber: 1 }],
+  };
+  const saved = {
+    id: 'episode-1',
+    type: 'series',
+    title: 'The Night Agent (2023) (US) S01E01',
+    seriesTitle: 'The Night Agent (2023) (US)',
+    seriesId: 'series-parent',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    metadata: { providerSeriesId: '42', providerEpisodeId: 'episode-1' },
+  };
+  assert.equal(resolveWatchlistSeriesParent(saved, [parent]), parent);
 });
 
 test('Movie, Series and Live favorites are classified without changing stored records', () => {

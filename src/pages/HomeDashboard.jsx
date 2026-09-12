@@ -65,6 +65,7 @@ import {
   getMediaVersionSelectionKey,
   getLiveChannelIdentity,
   getSelectedMediaVersion,
+  getCleanSeriesTitle,
 } from '../services/seriesService.js';
 import { extractXtreamCredentialsFromUrl } from '../services/xtreamService.js';
 import { isDevPremiumBypassEnabled } from '../services/isDevPremiumBypass.js';
@@ -75,7 +76,7 @@ import { getDownloadSourceId, getDownloadStreamUrl } from './downloadSourceModel
 import { observeProviderOperation } from '../services/providerHealth.js';
 import { invalidateCatalogSearchIndex } from '../hooks/useCatalogSearch.js';
 import { clearCatalogSearchTextCache } from '../services/catalogSearchTextCache.js';
-import { createWatchlistResolverMaps } from '../services/watchlistService.js';
+import { createWatchlistResolverMaps, resolveWatchlistSeriesParent } from '../services/watchlistService.js';
 import {
   getPremiumFeatureContext,
   isPremiumFeatureEnabled,
@@ -264,6 +265,7 @@ function HomeDashboard({
   }, [activeModal, closePremiumUpgrade, currentSection, onSectionChange]);
   const {
     downloads,
+    ownerId,
     favorites,
     history,
     playlists,
@@ -786,15 +788,20 @@ function HomeDashboard({
       show.episodes?.some((episode) => episode.id === item.id)
     ));
     if (!series?.episodes?.length) return item;
-    const versions = getMediaLanguageVersions(series);
+    // Series Details can already carry a bounded, fully hydrated sourceSeries
+    // object. Preserve it here: replacing it with the grouped catalog row
+    // drops the provider metadata and reduces a multi-season list to the
+    // currently indexed season before the player can render its selector.
+    const navigationSeries = item.sourceSeries || series;
+    const versions = getMediaLanguageVersions(navigationSeries);
     const itemVersionId = item.selectedVersionId || item.activeVersionId || item.sourceItem?.id || '';
     const itemLanguageCode = item.languageCode ? getMediaLanguageCode(item) : '';
     const selectedVersion = (
       versions.find((version) => version.id === itemVersionId) ||
       versions.find((version) => itemLanguageCode && getMediaLanguageCode(version) === itemLanguageCode) ||
-      getSelectedMediaVersion(series, settings.audioSelections || {})
+      getSelectedMediaVersion(navigationSeries, settings.audioSelections || {})
     );
-    const seriesEpisodes = getMediaVersionEpisodes(series, selectedVersion);
+    const seriesEpisodes = getMediaVersionEpisodes(navigationSeries, selectedVersion);
     const languageCode = getMediaLanguageCode(selectedVersion || item);
     const languageName = getMediaLanguageLabel(selectedVersion || item);
     const seriesArtworkUrl = series.coverUrl || series.posterUrl || series.logoUrl || '';
@@ -807,6 +814,7 @@ function HomeDashboard({
       seriesEpisodes,
       sourceSeries: {
         ...series,
+        ...navigationSeries,
         episodes: seriesEpisodes,
         sourceItem: selectedVersion || series.sourceItem,
         selectedVersionId: selectedVersion?.id || series.selectedVersionId || '',
@@ -910,6 +918,8 @@ function HomeDashboard({
   }, [getPlayableContext, onPlay]);
 
   const requestDownload = useCallback(async (item) => {
+    const activeAccountId = String(user?.id || ownerId || '').trim();
+    const activeProfileId = String(userData?.settings?.activeProfileId || settings?.activeProfileId || 'default').trim() || 'default';
     const media = getPlayableContext(item);
     const downloadUrl = getDownloadStreamUrl(media);
 
@@ -954,11 +964,13 @@ function HomeDashboard({
       showToast(`Downloading ${downloadLabel}`);
       const result = await scheduleDownload({
         mediaId: media.id,
-        downloadId: `${user?.id || 'account'}-${settings?.activeProfileId || 'default'}-${media.id}`,
-        accountId: user?.id || '',
-        ownerId: user?.id || '',
-        profileId: settings?.activeProfileId || 'default',
-        sourceId: getDownloadSourceId(media),
+        downloadId: `${activeAccountId || 'account'}-${activeProfileId}-${media.id}`,
+        accountId: activeAccountId,
+        ownerId: activeAccountId,
+        profileId: activeProfileId,
+        sourceId: getDownloadSourceId(media) || String(playlists.find((playlist) => (
+          playlist?.items?.some((playlistItem) => playlistItem?.id === media.id)
+        ))?.id || '').trim(),
         url: downloadUrl,
         title: getDownloadTitle(media),
         type: media.type === 'series' ? 'episode' : 'movie',
@@ -993,7 +1005,7 @@ function HomeDashboard({
     } catch (error) {
       showToast(error?.message || "Download failed", 'danger');
     }
-  }, [addDownloadRecord, downloads, getPlayableContext, openPremiumUpgrade, settings, showToast, user?.id]);
+  }, [addDownloadRecord, downloads, getPlayableContext, openPremiumUpgrade, ownerId, playlists, settings, showToast, user?.id, userData?.settings?.activeProfileId]);
 
   const toggleGroupedFavorite = useCallback((item) => {
     if (!premiumEnabled) {
@@ -1012,10 +1024,42 @@ function HomeDashboard({
     return favoriteLookup.byId.has(item.id) || (itemKey ? favoriteLookup.byKey.has(itemKey) : false);
   }, [favoriteLookup]);
 
-  const handleSelectSeries = useCallback((series) => {
+  const handleSelectSeries = useCallback(async (series) => {
     setSelectedMovie(null);
-    setSelectedSeries(series);
-  }, []);
+    const immediateParent = resolveWatchlistSeriesParent(series, seriesShows);
+    if (immediateParent) {
+      setSelectedSeries(immediateParent);
+      return;
+    }
+
+    // Watchlist records can refer to a Series episode while the parent Series
+    // is outside the current bounded renderer window. Resolve only this
+    // saved Series through the active CatalogStore identity; never hydrate the
+    // full provider catalog or fall back to another profile/source.
+    const request = catalogRequestRef.current.get('series');
+    const searchTitle = getCleanSeriesTitle(series?.seriesTitle || series?.title || series?.name || '');
+    if (!request || !searchTitle || !window.nexora?.catalog?.getItems) {
+      setSelectedSeries(series);
+      return;
+    }
+    const requestIdentity = request.identity;
+    const result = await window.nexora.catalog.getItems({
+      ...requestIdentity,
+      type: 'series',
+      search: searchTitle,
+      offset: 0,
+      limit: 200,
+      sort: 'title',
+      withMeta: true,
+    });
+    const candidates = Array.isArray(result) ? result : result?.items;
+    const resolvedParent = resolveWatchlistSeriesParent(series, candidates);
+    const currentRequest = catalogRequestRef.current.get('series');
+    const sameIdentity = currentRequest?.identity?.accountId === requestIdentity.accountId
+      && currentRequest?.identity?.profileId === requestIdentity.profileId
+      && currentRequest?.identity?.playlistId === requestIdentity.playlistId;
+    setSelectedSeries(sameIdentity ? (resolvedParent || series) : null);
+  }, [seriesShows]);
 
   const handleSelectSection = useCallback((section) => {
     if (!premiumEnabled && isPremiumOnlySection(section)) {
