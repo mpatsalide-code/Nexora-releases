@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carta — The 1.8 mm tracker card</title>
+<meta name="claude:search" content="A black-and-gold product website for Carta, an ultra-thin tracker card that slips into a wallet, works with Apple Find My and Android Find Hub and charges wirelessly. A real 3D card rotates as you scroll through a pinned story, then you can drag to spin it, switch between photo and concept-render views, and read the specs, pre-order and FAQ. Luxury launch-page style with gold dust, smooth scrolling and GSAP animation.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600&family=Cormorant+Garamond:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#050505;--ink:#f4efe4;--mut:#a49c8a;--line:rgba(226,184,98,.2);--g1:#f7dfa0;--g2:#d9a94f;--g3:#9a6f27;--gold:linear-gradient(120deg,var(--g1),var(--g2) 55%,var(--g3));--ease:cubic-bezier(.2,.8,.2,1)}
+*{box-sizing:border-box;margin:0;padding:0}
+html.lenis,html.lenis body{height:auto}.lenis.lenis-smooth{scroll-behavior:auto!important}
+body{background:var(--bg);color:var(--ink);font:300 17px/1.65 Outfit,system-ui,sans-serif;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background:radial-gradient(70vw 50vh at 78% 10%,rgba(217,169,79,.11),transparent 70%),radial-gradient(60vw 60vh at 0% 100%,rgba(217,169,79,.06),transparent 70%)}
+body::after{content:"";position:fixed;inset:-50%;z-index:60;pointer-events:none;opacity:.07;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23n)'/%3E%3C/svg%3E");animation:grain 1s steps(6) infinite}
+@keyframes grain{0%{transform:translate(0)}20%{transform:translate(-3%,2%)}40%{transform:translate(2%,-3%)}60%{transform:translate(-2%,-1%)}80%{transform:translate(3%,3%)}}
+h1,h2,h3{font-weight:300;letter-spacing:-.02em;line-height:1.03}
+em{font-family:"Cormorant Garamond",serif;font-style:italic;font-weight:600;letter-spacing:0}
+a{color:inherit;text-decoration:none}button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.gold{background:var(--gold);-webkit-background-clip:text;background-clip:text;color:transparent}
+.wrap{max-width:1240px;margin:0 auto;padding:0 28px}
+.eyebrow{font:500 12px/1 Outfit;letter-spacing:.34em;text-transform:uppercase;color:var(--g2);display:inline-flex;gap:14px;align-items:center}
+.eyebrow::before{content:"";width:34px;height:1px;background:var(--g2)}
+h2{font-size:clamp(40px,6vw,86px);margin:22px 0}
+h2 em,h1 em{font-size:1.08em}
+.sub{color:var(--mut);max-width:520px;font-size:18px}
+section{position:relative;z-index:2}
+.w{display:inline-block;overflow:hidden;vertical-align:top;padding:.04em .06em .14em 0;margin:-.04em 0 -.14em}.w>i{display:inline-block;font-style:inherit;font-family:inherit;will-change:transform}
+.gold .w>i,.gold.w>i{background:var(--gold);-webkit-background-clip:text;background-clip:text;color:transparent}
+em .w>i{font-family:"Cormorant Garamond",serif;font-style:italic}
+
+#gl{position:fixed;inset:0;width:100vw;height:100vh;z-index:1;pointer-events:none}
+#fb{display:none;position:fixed;right:6vw;top:18vh;width:min(32vw,360px);z-index:1;border-radius:22px;box-shadow:0 40px 120px -20px rgba(217,169,79,.4);animation:fl 6s ease-in-out infinite}
+.nogl #fb{display:block}.nogl #gl{display:none}@keyframes fl{50%{transform:translateY(-14px) rotate(1.5deg)}}
+#bar{position:fixed;top:0;left:0;height:2px;width:100%;transform-origin:0;transform:scaleX(0);background:var(--gold);z-index:100}
+#cur{position:fixed;left:0;top:0;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:var(--g2);z-index:120;pointer-events:none;mix-blend-mode:difference;transition:width .3s var(--ease),height .3s var(--ease),margin .3s var(--ease),background .3s}
+#cur.big{width:64px;height:64px;margin:-32px 0 0 -32px;background:rgba(247,223,160,.9)}
+@media(hover:none){#cur{display:none}}
+
+nav{position:fixed;top:0;left:0;right:0;z-index:90;display:flex;align-items:center;justify-content:space-between;padding:20px 36px;transition:transform .6s var(--ease),background .4s}
+nav.hide{transform:translateY(-110%)}nav.solid{background:linear-gradient(rgba(5,5,5,.85),transparent)}
+nav img{height:26px;display:block}
+nav .l{display:flex;gap:34px;font-size:13px;letter-spacing:.2em;text-transform:uppercase;color:var(--mut)}nav .l a{transition:.3s}nav .l a:hover{color:var(--g1)}
+@media(max-width:820px){nav{padding:16px 20px}nav .l{display:none}}
+.btn{position:relative;display:inline-flex;align-items:center;gap:12px;padding:16px 30px;border-radius:99px;font:500 14px Outfit;letter-spacing:.16em;text-transform:uppercase;color:#1a1305;background:var(--gold);overflow:hidden;box-shadow:0 14px 50px -14px rgba(217,169,79,.7);will-change:transform}
+.btn::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.55) 50%,transparent 70%);transform:translateX(-130%);animation:shine 4.5s 1s infinite}
+@keyframes shine{to{transform:translateX(130%)}}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);box-shadow:none}.btn.ghost::after{display:none}.btn.sm{padding:11px 22px;font-size:12px}
+.mag{display:inline-block}
+
+/* hero */
+.hero{min-height:100vh;display:flex;align-items:center;padding:130px 0 90px}
+.hero h1{font-size:clamp(54px,7vw,108px);margin:26px 0 30px}
+.hero .lead{max-width:470px;color:var(--mut);font-size:19px}
+.cta{display:flex;flex-wrap:wrap;gap:14px;margin:38px 0 0}
+.stats{position:absolute;left:0;right:0;bottom:34px}.stats .wrap{display:flex;gap:clamp(22px,5vw,70px);flex-wrap:wrap}
+.st{border-left:1px solid var(--line);padding-left:16px}.st b{display:block;font:300 clamp(22px,2.6vw,34px)/1.1 Outfit;letter-spacing:-.01em}.st small{font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--mut)}
+.scrollhint{position:absolute;right:36px;bottom:40px;font-size:11px;letter-spacing:.3em;text-transform:uppercase;color:var(--mut);writing-mode:vertical-rl;display:flex;align-items:center;gap:14px}.scrollhint::after{content:"";width:1px;height:50px;background:var(--gold);animation:sh 2s infinite}@keyframes sh{0%{transform:scaleY(0);transform-origin:top}50%{transform:scaleY(1);transform-origin:top}51%{transform-origin:bottom}100%{transform:scaleY(0);transform-origin:bottom}}
+@media(max-width:900px){.hero{align-items:flex-start;padding-top:104px}.stats,.scrollhint{display:none}.hero h1{font-size:clamp(46px,13vw,80px)}}
+
+.marq{position:relative;z-index:2;border-block:1px solid var(--line);padding:26px 0;overflow:hidden;background:rgba(5,5,5,.6);backdrop-filter:blur(6px)}
+.track{display:flex;gap:50px;width:max-content}.track span{font:300 clamp(26px,3.6vw,46px) Outfit;letter-spacing:-.01em;white-space:nowrap;color:transparent;-webkit-text-stroke:1px rgba(226,184,98,.55);display:flex;align-items:center;gap:50px}
+.track span::after{content:"✦";font-size:.45em;color:var(--g2);-webkit-text-stroke:0}.track span.f{color:var(--ink);-webkit-text-stroke:0}
+
+/* pinned story */
+.scene{height:100vh;display:flex;align-items:center;overflow:hidden}
+.scene .col{width:min(520px,46%)}
+.scene h2{font-size:clamp(34px,4.4vw,62px);margin:18px 0 34px}
+.steps{border-left:1px solid var(--line)}
+.step{display:block;text-align:left;width:100%;padding:14px 0 14px 28px;position:relative;opacity:.32;transition:opacity .5s}
+.step b{display:flex;gap:14px;align-items:baseline;font:400 clamp(20px,2vw,27px) Outfit;letter-spacing:-.01em}.step b i{font:500 11px Outfit;letter-spacing:.2em;color:var(--g2);font-style:normal}
+.step p{max-height:0;opacity:0;overflow:hidden;color:var(--mut);font-size:16px;max-width:410px;transition:max-height .7s var(--ease),opacity .6s,margin .6s}
+.step.on{opacity:1}.step.on p{max-height:130px;opacity:1;margin-top:10px}
+.step::before{content:"";position:absolute;left:-1.5px;top:14px;bottom:14px;width:2px;background:var(--gold);transform:scaleY(0);transform-origin:top;transition:transform .6s var(--ease)}.step.on::before{transform:scaleY(1)}
+.measure{position:absolute;left:73%;top:50%;transform:translate(26px,-50%);opacity:0;transition:opacity .6s;pointer-events:none;display:flex;align-items:center;gap:14px;z-index:3}
+.measure.on{opacity:1}.measure i{display:block;width:60px;height:1px;background:var(--gold);position:relative}.measure i::before{content:"";position:absolute;left:0;top:-6px;height:13px;width:1px;background:var(--g2)}
+.measure b{font:italic 600 clamp(32px,3.6vw,54px) "Cormorant Garamond",serif}.measure small{display:block;font:400 11px Outfit;letter-spacing:.24em;text-transform:uppercase;color:var(--mut);margin-top:2px}
+@media(max-width:900px){.scene{height:auto;min-height:100vh;align-items:flex-start;padding:92px 0 24px}.scene .col{width:100%}.scene h2{margin-bottom:18px}.step{padding:10px 0 10px 20px}.measure{left:50%;top:72%;transform:translate(24px,-50%)}}
+
+/* showcase */
+.spin{min-height:135vh;display:flex;flex-direction:column;justify-content:space-between;padding:130px 0 70px;text-align:center}
+.spin h2{margin:18px auto}.spin .eyebrow{justify-content:center}.spin .eyebrow::before{display:none}
+#drag{position:absolute;inset:0 0 200px 0;z-index:1;cursor:grab;touch-action:pan-y}#drag.grab{cursor:grabbing}
+.dragtip{font-size:11px;letter-spacing:.3em;text-transform:uppercase;color:var(--mut);pointer-events:none;display:flex;gap:12px;align-items:center}
+.dragtip::before,.dragtip::after{content:"";width:34px;height:1px;background:var(--line)}
+.ctrl{position:relative;z-index:3;display:flex;flex-direction:column;align-items:center;gap:18px}
+.pills{display:inline-flex;padding:5px;border:1px solid var(--line);border-radius:99px;background:rgba(10,8,4,.7);backdrop-filter:blur(12px)}
+.pills button{padding:11px 24px;border-radius:99px;font-size:12px;letter-spacing:.2em;text-transform:uppercase;color:var(--mut);transition:.35s var(--ease)}
+.pills button:hover{color:var(--ink)}.pills button.on{background:var(--gold);color:#1a1305}
+.modenote{font-size:12px;color:var(--mut);letter-spacing:.06em;min-height:20px}
+.nogl .ctrl,.nogl .dragtip,.nogl #drag{display:none}
+
+/* specs */
+.pad{padding:150px 0}
+.specs{display:grid;grid-template-columns:1fr 1fr;gap:80px;align-items:center}
+.specs .sp{grid-column:2}
+dl{margin-top:36px;border-top:1px solid var(--line)}dl div{display:flex;justify-content:space-between;gap:24px;padding:19px 0;border-bottom:1px solid var(--line)}
+dt{color:var(--mut);font-size:13px;letter-spacing:.2em;text-transform:uppercase;padding-top:4px}dd{font:400 20px Outfit;text-align:right}
+.macro{margin-top:40px;border-radius:18px;overflow:hidden;border:1px solid var(--line);position:relative}.macro img{display:block;width:100%;height:62px;object-fit:cover}.macro small{position:absolute;right:14px;bottom:8px;font-size:10px;letter-spacing:.24em;text-transform:uppercase;color:#fff;text-shadow:0 1px 6px #000}
+@media(max-width:900px){.specs{grid-template-columns:1fr;gap:0;padding-top:46vh}.specs .sp{grid-column:1}.pad{padding:100px 0}}
+
+/* buy */
+.buy{display:grid;grid-template-columns:1fr 1fr;gap:80px;align-items:center}
+.buy h2{font-size:clamp(42px,6vw,88px)}
+.price{margin:28px 0 6px;font:300 clamp(46px,6vw,76px)/1 Outfit;letter-spacing:-.02em}.price small{font-size:14px;letter-spacing:.2em;text-transform:uppercase;color:var(--mut);margin-left:12px}
+.ticks{list-style:none;margin:30px 0 40px;display:grid;gap:12px}.ticks li{display:flex;gap:14px;color:var(--mut)}.ticks li::before{content:"";width:18px;height:18px;border-radius:50%;margin-top:5px;flex:none;border:1px solid var(--g2);background:radial-gradient(circle,var(--g2) 0 3px,transparent 4px)}
+.buy .txt{grid-column:1}
+@media(max-width:900px){.buy{grid-template-columns:1fr;padding-top:46vh}}
+
+/* faq */
+.faq{max-width:820px;margin:56px auto 0}details{border-bottom:1px solid var(--line);padding:26px 0}
+summary{cursor:pointer;list-style:none;display:flex;justify-content:space-between;gap:20px;font:400 clamp(19px,2vw,24px) Outfit;letter-spacing:-.01em}summary::-webkit-details-marker{display:none}
+summary::after{content:"+";color:var(--g2);font-size:30px;line-height:.8;transition:rotate .4s var(--ease)}details[open] summary::after{rotate:45deg}
+details p{color:var(--mut);margin-top:14px;max-width:680px}
+.ctr{text-align:center}.ctr .eyebrow{justify-content:center}.ctr .eyebrow::before{display:none}
+footer{position:relative;z-index:2;border-top:1px solid var(--line);padding:90px 0 44px;text-align:center;color:var(--mut);font-size:13px;background:linear-gradient(transparent,rgba(5,5,5,.9) 40%)}
+footer img{height:54px;display:block;margin:0 auto 30px}
+#toast{position:fixed;left:50%;bottom:34px;transform:translate(-50%,30px);opacity:0;z-index:130;padding:14px 26px;border-radius:99px;background:rgba(15,12,6,.92);border:1px solid var(--line);font-size:14px;transition:.5s var(--ease);pointer-events:none}#toast.on{opacity:1;transform:translate(-50%,0)}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition-duration:.01ms!important}}
+</style>
+</head>
+<body>
+<div id="bar"></div><div id="cur"></div><div id="toast" role="status"></div>
+<canvas id="gl" aria-hidden="true"></canvas>
+<img id="fb" src="assets/front.jpg" alt="Carta tracker card">
+
+<nav id="nav">
+  <a href="#top" aria-label="Carta"><img src="assets/logo.png" alt="Carta"></a>
+  <div class="l"><a href="#story">Story</a><a href="#spin">Spin</a><a href="#specs">Specs</a><a href="#faq">FAQ</a></div>
+  <span class="mag"><a class="btn sm" href="#buy" data-buy>Pre-order</a></span>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div class="eyebrow" data-h>Ultra-thin tracker card</div>
+    <h1><span data-split>Never lose</span><br><em class="gold" data-split>what matters.</em></h1>
+    <p class="lead" data-h>Carta is a 1.8&nbsp;mm tracker card that slips into any wallet. It works with Apple Find My and Android Find Hub, and charges wirelessly.</p>
+    <div class="cta" data-h>
+      <span class="mag"><a class="btn" href="#buy" data-buy>Pre-order Carta</a></span>
+      <span class="mag"><a class="btn ghost" href="#spin">Spin it ↓</a></span>
+    </div>
+  </div>
+  <div class="stats" data-h><div class="wrap">
+    <div class="st"><b>1.8 mm</b><small>Thickness</small></div>
+    <div class="st"><b>85 × 54 mm</b><small>Card size</small></div>
+    <div class="st"><b>100 mAh</b><small>Battery</small></div>
+    <div class="st"><b>IP68</b><small>Water resistance</small></div>
+  </div></div>
+  <div class="scrollhint">Scroll</div>
+</header>
+
+<div class="marq" aria-hidden="true"><div class="track" id="track"></div></div>
+
+<main>
+<section class="scene" id="story">
+  <div class="wrap" style="width:100%"><div class="col">
+    <div class="eyebrow">The card</div>
+    <h2>Small by design. <em class="gold">Serious</em> underneath.</h2>
+    <div class="steps" id="steps">
+      <button class="step on"><b><i>01</i>One card, two ecosystems</b><p>iPhone owners locate it with Apple Find My. Android owners use Find Hub. Both marks are printed right on the card.</p></button>
+      <button class="step"><b><i>02</i>1.8 millimetres</b><p>About as thin as the cards it hides between, in a standard 85 × 54 mm footprint. It slides into a wallet slot without a bulge.</p></button>
+      <button class="step"><b><i>03</i>Charges wirelessly</b><p>No port and no cable. Set it on a wireless charger to top up its 100 mAh battery.</p></button>
+      <button class="step"><b><i>04</i>Ready for the rain</b><p>Rated IP68 for water resistance, so a downpour or a splash isn’t the end of it.</p></button>
+      <button class="step"><b><i>05</i>Wallet. Bag. Backpack.</b><p>Slip it behind a card, into a bag pocket or a travel wallet, wherever things go missing.</p></button>
+    </div>
+  </div></div>
+  <div class="measure" id="measure"><i></i><div><b>1.8 mm</b><small>Thickness</small></div></div>
+</section>
+
+<section class="spin" id="spin">
+  <div id="drag"></div>
+  <div class="wrap" style="position:relative;z-index:2;pointer-events:none">
+    <div class="eyebrow" data-r>Showcase</div>
+    <h2 data-split>Spin <em class="gold">it.</em></h2>
+  </div>
+  <div class="ctrl">
+    <div class="dragtip">Drag to rotate</div>
+    <div class="pills" id="views"><button class="on" data-v="front">Front</button><button data-v="back">Back</button><button data-v="edge">Edge</button><button data-v="angle">Angle</button></div>
+    <div class="pills" id="modes"><button class="on" data-m="photo">Real photos</button><button data-m="render">Concept render</button></div>
+    <div class="modenote" id="modenote">Built from photos of the actual card.</div>
+  </div>
+</section>
+
+<section class="pad" id="specs">
+  <div class="wrap specs"><div class="sp">
+    <div class="eyebrow" data-r>Specifications</div>
+    <h2 data-split>The <em class="gold">details.</em></h2>
+    <dl data-r>
+      <div><dt>Thickness</dt><dd>1.8 mm</dd></div>
+      <div><dt>Size</dt><dd>85 × 54 mm</dd></div>
+      <div><dt>Battery</dt><dd>100 mAh</dd></div>
+      <div><dt>Charging</dt><dd>Wireless</dd></div>
+      <div><dt>Tracking</dt><dd>Apple Find My · Android Find Hub</dd></div>
+      <div><dt>Water resistance</dt><dd>IP68-rated</dd></div>
+      <div><dt>Material</dt><dd>PVC</dd></div>
+      <div><dt>In the box</dt><dd>Carta card · Instruction manual</dd></div>
+    </dl>
+    <div class="macro" data-r><img src="assets/edge.jpg" alt="Macro photo of the card edge"><small>Edge, macro</small></div>
+  </div></div>
+</section>
+
+<section class="pad" id="buy">
+  <div class="wrap buy"><div class="txt">
+    <div class="eyebrow" data-r>Get yours</div>
+    <h2 data-split>Find it <em class="gold">first.</em></h2>
+    <div class="price" id="price" data-r hidden></div>
+    <ul class="ticks" data-r><li>Works with Apple Find My and Android Find Hub</li><li>Wireless charging, with no cable to lose</li><li>1.8 mm thin and IP68-rated</li></ul>
+    <span class="mag" data-r><a class="btn" href="#" data-buy id="buybtn">Pre-order Carta</a></span>
+  </div></div>
+</section>
+
+<section class="pad" id="faq" style="padding-top:20px">
+  <div class="wrap">
+    <div class="ctr"><div class="eyebrow" data-r>FAQ</div><h2 data-split>Good to <em class="gold">know.</em></h2></div>
+    <div class="faq" data-r>
+      <details open><summary>Which phones does Carta work with?</summary><p>iPhone owners locate it with Apple Find My, and Android owners with Find Hub. Both marks are printed on the card.</p></details>
+      <details><summary>How do I charge it?</summary><p>Carta charges wirelessly. Set it on a wireless charger. It has a 100 mAh battery and no charging port.</p></details>
+      <details><summary>Is it waterproof?</summary><p>It is rated IP68 for water resistance, meant for everyday rain and splashes.</p></details>
+      <details><summary>Will it fit in my wallet?</summary><p>At 85 × 54 mm and 1.8 mm thick, it is made to sit in a card slot.</p></details>
+      <details><summary>What’s in the box?</summary><p>One Carta card and an instruction manual.</p></details>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer><img src="assets/logo.png" alt="Carta"><p>© Carta. Apple and Find My are trademarks of Apple Inc. Android and Find Hub are trademarks of Google LLC. Carta is not affiliated with Apple or Google.</p></footer>
+
+<script src="vendor/gsap.min.js"></script>
+<script src="vendor/ScrollTrigger.min.js"></script>
+<script src="vendor/lenis.min.js"></script>
+<script src="vendor/carta-scene.js"></script>
+<script>
+/* ======== Store settings — edit these ======== */
+const CARTA = {
+  price: '',                 // e.g. '$39' — leave empty to hide the price
+  priceNote: '',             // e.g. 'Free shipping'
+  checkoutUrl: '',           // your checkout / pre-order link (Shopify, Stripe, etc.)
+  buyLabel: 'Pre-order Carta'
+};
+
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+gsap.registerPlugin(ScrollTrigger);
+
+/* price + buy buttons */
+if(CARTA.price){const p=$('#price');p.hidden=false;p.innerHTML=CARTA.price+(CARTA.priceNote?`<small>${CARTA.priceNote}</small>`:'')}
+$$('[data-buy]').forEach(a=>{ if(a.id==='buybtn')a.firstChild.textContent=CARTA.buyLabel;
+  a.addEventListener('click',e=>{ if(CARTA.checkoutUrl){a.href=CARTA.checkoutUrl;a.target='_blank';return}
+    e.preventDefault(); if(a.getAttribute('href')!=='#'&&a.id!=='buybtn'){const t=$('#buy');window.__lenis?window.__lenis.scrollTo(t):t.scrollIntoView({behavior:'smooth'});return}
+    toast('Checkout opens here once your store link is added.')})});
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('on'),3200)}
+
+/* marquee */
+const words=['Apple Find My','Android Find Hub','Wireless charging','1.8 mm','IP68','Wallet-ready'];
+$('#track').innerHTML=[...words,...words,...words].map((w,i)=>`<span class="${i%2?'':'f'}">${w}</span>`).join('');
+
+/* text splitting */
+function splitWords(el){const walk=n=>{[...n.childNodes].forEach(c=>{
+  if(c.nodeType===3){const f=document.createDocumentFragment();c.textContent.split(/(\s+)/).forEach(t=>{if(!t.trim()){f.append(t);return}
+    const w=document.createElement('span');w.className='w';w.innerHTML='<i>'+t+'</i>';f.append(w)});c.replaceWith(f)}
+  else if(c.nodeType===1&&c.tagName!=='BR')walk(c)})};walk(el);return $$('.w>i',el)}
+const splits=$$('[data-split]').map(el=>({el,w:splitWords(el)}));
+
+const steps=$$('.step'),measure=$('#measure');let cur=-1;
+function showStep(i){if(i===cur)return;cur=i;steps.forEach((s,j)=>s.classList.toggle('on',j===i));measure.classList.toggle('on',i===1)}
+$$('.step').forEach((s,i)=>s.onclick=()=>window.__goStep&&window.__goStep(i));
+
+const GL=CartaScene.hasGL();
+if(!GL)document.body.classList.add('nogl');
+
+function boot(){
+ const S=CartaScene.state;
+ if(reduce){ Object.assign(S,{intro:1,dust:.5}); }
+ /* scroll smoothing */
+ let lenis=null;
+ if(!reduce){lenis=new Lenis({lerp:.085});window.__lenis=lenis;lenis.on('scroll',ScrollTrigger.update);gsap.ticker.add(t=>lenis.raf(t*1000));gsap.ticker.lagSmoothing(0);
+  $$('a[href^="#"]').forEach(a=>a.addEventListener('click',e=>{const t=$(a.getAttribute('href'));if(t&&a.getAttribute('href').length>1){e.preventDefault();lenis.scrollTo(t,{offset:a.getAttribute('href')==='#top'?0:-10})}}));}
+ let lastY=0;const nav=$('#nav'),bar=$('#bar');
+ const onScroll=()=>{const y=scrollY;nav.classList.toggle('hide',y>lastY&&y>220);nav.classList.toggle('solid',y>40);lastY=y;bar.style.transform=`scaleX(${y/Math.max(1,document.documentElement.scrollHeight-innerHeight)})`};
+ addEventListener('scroll',onScroll,{passive:true});
+
+ /* cursor */
+ const cur_=$('#cur');if(matchMedia('(hover:hover)').matches){const cx=gsap.quickTo(cur_,'x',{duration:.25}),cy=gsap.quickTo(cur_,'y',{duration:.25});
+  addEventListener('pointermove',e=>{cx(e.clientX);cy(e.clientY)});
+  document.addEventListener('pointerover',e=>cur_.classList.toggle('big',!!e.target.closest('.btn,.pills button,#drag')))}
+
+ /* magnetic buttons */
+ if(!reduce)$$('.mag').forEach(m=>{const b=m.firstElementChild;m.addEventListener('pointermove',e=>{const r=m.getBoundingClientRect();gsap.to(b,{x:(e.clientX-r.left-r.width/2)*.28,y:(e.clientY-r.top-r.height/2)*.4,duration:.4,ease:'power3.out'})});m.addEventListener('pointerleave',()=>gsap.to(b,{x:0,y:0,duration:.8,ease:'elastic.out(1,.4)'}))});
+
+ /* intro */
+ const heroW=$$('.w>i',$('.hero'));
+ if(!reduce){gsap.set(heroW,{yPercent:120});
+  const tl=gsap.timeline({defaults:{ease:'power4.out'}});
+  tl.to(heroW,{yPercent:0,duration:1.5,stagger:.07},.2).from($$('[data-h]'),{y:34,opacity:0,duration:1.2,stagger:.1},.6);
+  gsap.fromTo(S,{intro:0,dust:0},{intro:1,dust:1,duration:2.6,ease:'power3.out',delay:.15});
+  splits.filter(s=>!s.el.closest('.hero')).forEach(({el,w})=>{gsap.set(w,{yPercent:120});ScrollTrigger.create({trigger:el,start:'top 88%',once:true,onEnter:()=>gsap.to(w,{yPercent:0,duration:1.2,stagger:.06,ease:'power4.out'})})});
+  gsap.utils.toArray('[data-r]').forEach(el=>gsap.from(el,{y:50,opacity:0,duration:1.1,ease:'power3.out',scrollTrigger:{trigger:el,start:'top 92%',once:true}}));
+  const mq=gsap.to('#track',{xPercent:-33.333,repeat:-1,duration:30,ease:'none'});
+  ScrollTrigger.create({onUpdate:s=>{const v=s.getVelocity();gsap.to(mq,{timeScale:(v<0?-1:1)*(1+Math.min(Math.abs(v)/260,6)),duration:.2,overwrite:true});gsap.to(mq,{timeScale:v<0?-1:1,delay:.2,duration:1.2,overwrite:false})}});
+ }
+
+ /* pinned story */
+ const story=ScrollTrigger.create({trigger:'#story',start:'top top',end:'+=380%',pin:!reduce,onUpdate:s=>showStep(Math.min(4,Math.floor(s.progress*5)))});
+ window.__goStep=i=>{const y=story.start+(i+.5)/5*(story.end-story.start);lenis?lenis.scrollTo(y):scrollTo({top:y,behavior:'smooth'})};
+ showStep(0);
+
+ if(!GL)return;
+
+ /* showcase controls */
+ CartaScene.bindDrag($('#drag'));
+ ScrollTrigger.create({trigger:'#spin',start:'top 55%',end:'bottom 45%',onToggle:s=>CartaScene.setInteractive(s.isActive)});
+ $$('#views button').forEach(b=>b.onclick=()=>{$$('#views button').forEach(x=>x.classList.toggle('on',x===b));CartaScene.setView(b.dataset.v)});
+ const notes={photo:'Built from photos of the actual card.',render:'A stylised render with a gold edge, a concept, not the product finish.'};
+ $$('#modes button').forEach(b=>b.onclick=()=>{if(b.classList.contains('on'))return;$$('#modes button').forEach(x=>x.classList.toggle('on',x===b));CartaScene.setMode(b.dataset.m);$('#modenote').textContent=notes[b.dataset.m]});
+
+ /* scroll-driven card choreography */
+ let tl=null;
+ function build(){
+  if(tl){tl.scrollTrigger&&tl.scrollTrigger.kill();tl.kill()}
+  const M=innerWidth<900,max=ScrollTrigger.maxScroll(window),PI=Math.PI;
+  const abs=el=>el.getBoundingClientRect().top+scrollY,H=el=>el.offsetHeight;
+  const P=(d,m)=>Object.assign({},d,M?m:{});
+  const hero=P({fx:.66,fy:.02,h:.7,rx:.08,ry:-.5,rz:.1},{fx:0,fy:-.66,h:.3});
+  const sBase=P({fx:.47,fy:0,h:.72},{fx:0,fy:-.62,h:.28});
+  const sp=(o)=>Object.assign({},sBase,o);
+  const poses=[sp({rx:0,ry:.28,rz:0}),sp({rx:.05,ry:PI/2-.12,rz:0,h:sBase.h*1.07}),sp({rx:-.05,ry:PI+.25,rz:-.06}),sp({rx:.22,ry:PI*2-.3,rz:.1}),sp({rx:-.2,ry:PI*2+.5,rz:-.12,h:sBase.h*.86})];
+  const show=P({fx:0,fy:-.04,h:.66,rx:0,ry:PI*2,rz:0},{h:.44});
+  const spec=P({fx:-.46,fy:0,h:.7,rx:.05,ry:PI*2+.45,rz:-.04},{fx:0,fy:.5,h:.3,ry:PI*2+.45});
+  const buy=P({fx:.46,fy:0,h:.74,rx:.08,ry:PI*3-.35,rz:.08},{fx:0,fy:.5,h:.3,ry:PI*3-.35});
+  const spin=$('#spin'),specs=$('#specs'),buyS=$('#buy');
+  const kf=[[0,hero],[story.start+1,poses[0]]];
+  poses.forEach((p,i)=>kf.push([story.start+(i+.5)/5*(story.end-story.start),p]));
+  kf.push([story.end,poses[4]],[abs(spin)+H(spin)*.3,show],[abs(spin)+H(spin)*.72,show],[abs(specs)+H(specs)*.28,spec],[abs(specs)+H(specs)*.7,spec],[abs(buyS)+H(buyS)*.3,buy],[abs(buyS)+H(buyS)*.62,buy],[Math.max(abs($('#faq'))-60,abs(buyS)+H(buyS)*.7),{...buy,fy:-1.9,h:.5,rx:.3}],[max,{...buy,fy:-1.9,h:.5}]);
+  tl=gsap.timeline({scrollTrigger:{start:0,end:max,scrub:1.1,invalidateOnRefresh:false}});
+  let prev=0;gsap.set(S,hero);
+  for(let i=1;i<kf.length;i++){let t=Math.max(kf[i][0],prev+1);tl.to(S,{...kf[i][1],duration:t-prev,ease:'power2.inOut'},prev);prev=t}
+  tl.duration(max);
+ }
+ build();
+ let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>{ScrollTrigger.refresh();build()},250)});
+ addEventListener('load',()=>{ScrollTrigger.refresh();build()});
+}
+
+if(GL){CartaScene.init({canvas:$('#gl'),assets:{front:'assets/front.jpg',back:'assets/back.jpg'},gsap}).then(boot)}else{boot()}
+</script>
+</body>
+</html>
