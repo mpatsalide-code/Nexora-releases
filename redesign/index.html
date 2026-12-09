@@ -4,224 +4,217 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nexora — Your library. Your stage.</title>
-<meta name="claude:search" content="A dark, animated marketing website for Nexora, a desktop media player for macOS and Windows where people connect their own M3U or Xtream source. Scroll through a pinned app preview, source connections, a feature bento grid, Premium offline downloads, download options and an FAQ. Navy, blue and cyan landing page with smooth scroll animation, similar to a modern SaaS or product launch site.">
-<meta name="description" content="Nexora is a desktop player for macOS and Windows. Bring your own M3U playlist or Xtream source and watch it in a fast, beautiful library.">
+<meta name="claude:search" content="A dark, cinematic marketing website for Nexora, a desktop media player for macOS and Windows where people connect their own M3U or Xtream source. Scroll through a 3D app window that straightens as you scroll, a pinned walkthrough of Live TV, Movies, Series, Search and Downloads, an animated source diagram, a horizontal feature gallery with a live accent-colour switcher, Premium offline downloads and an FAQ. Navy, blue and cyan; smooth-scroll GSAP animation like a modern product launch site.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-:root{
-  --bg:#090d16; --card:#121824; --sec:#1b212f; --fg:#f7f8fb; --mut:#9ca5b3;
-  --blue:#3e71e9; --cyan:#59c8e8; --line:rgba(149,166,190,.16);
-  --ease:cubic-bezier(.2,.8,.2,1);
-}
+:root{--bg:#090d16;--card:#111724;--sec:#1b212f;--fg:#f7f8fb;--mut:#9ca5b3;--blue:#3e71e9;--cyan:#59c8e8;--line:rgba(149,166,190,.16);--ease:cubic-bezier(.2,.8,.2,1)}
 *{box-sizing:border-box;margin:0;padding:0}
-html{scroll-behavior:smooth}
+html.lenis,html.lenis body{height:auto}
+.lenis.lenis-smooth{scroll-behavior:auto!important}
 body{background:var(--bg);color:var(--fg);font:400 16px/1.6 Inter,system-ui,sans-serif;overflow-x:hidden;-webkit-font-smoothing:antialiased}
-h1,h2,h3,.disp{font-family:"Space Grotesk",Inter,sans-serif;letter-spacing:-.035em;line-height:1.02}
-a{color:inherit;text-decoration:none}
-.wrap{max-width:1180px;margin:0 auto;padding:0 24px}
+h1,h2,h3,.disp{font-family:"Space Grotesk",Inter,sans-serif;letter-spacing:-.04em;line-height:1}
+a{color:inherit;text-decoration:none}button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.wrap{max-width:1200px;margin:0 auto;padding:0 24px}
 .grad{background:linear-gradient(100deg,var(--blue),var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent}
-.eyebrow{font:600 12px/1 Inter;letter-spacing:.18em;text-transform:uppercase;color:var(--cyan);display:flex;align-items:center;gap:10px}
-.eyebrow::before{content:"";width:28px;height:1px;background:var(--cyan)}
-section{position:relative;padding:130px 0}
+.eyebrow{font:600 12px/1 Inter;letter-spacing:.2em;text-transform:uppercase;color:var(--cyan);display:inline-flex;align-items:center;gap:10px}
+.eyebrow::before{content:"";width:26px;height:1px;background:currentColor}
+h2{font-size:clamp(40px,6.4vw,88px);margin:20px 0}
+.sub{color:var(--mut);font-size:18px;max-width:540px}
+section{position:relative}
+.pad{padding:140px 0}
+.w{display:inline-block;overflow:hidden;vertical-align:top;padding-bottom:.12em;margin-bottom:-.12em}.w>i{display:inline-block;font-style:normal;will-change:transform}
+.grad .w>i{background:linear-gradient(100deg,var(--blue),var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent;padding-right:.04em}
 
-/* progress + glow */
-#bar{position:fixed;top:0;left:0;height:2px;width:0;background:linear-gradient(90deg,var(--blue),var(--cyan));z-index:100}
-#glow{position:fixed;width:520px;height:520px;border-radius:50%;pointer-events:none;z-index:0;left:0;top:0;
-  background:radial-gradient(circle,rgba(62,113,233,.16),transparent 65%);transform:translate(-50%,-50%);transition:opacity .4s}
-body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.5;
-  background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
-  background-size:64px 64px;mask-image:radial-gradient(ellipse at 50% 0%,#000 0%,transparent 70%);-webkit-mask-image:radial-gradient(ellipse at 50% 0%,#000 0%,transparent 70%)}
+/* fx layers */
+#bar{position:fixed;top:0;left:0;height:2px;width:100%;transform-origin:0 50%;transform:scaleX(0);background:linear-gradient(90deg,var(--blue),var(--cyan));z-index:100}
+#glow{position:fixed;left:0;top:0;width:560px;height:560px;margin:-280px 0 0 -280px;border-radius:50%;pointer-events:none;z-index:0;background:radial-gradient(circle,color-mix(in srgb,var(--blue) 17%,transparent),transparent 65%)}
+body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.45;background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:72px 72px;-webkit-mask-image:radial-gradient(ellipse at 50% 0,#000,transparent 72%);mask-image:radial-gradient(ellipse at 50% 0,#000,transparent 72%)}
 main,header,footer{position:relative;z-index:1}
 
-/* nav pill */
-nav{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:90;display:flex;align-items:center;gap:6px;
-  padding:6px 6px 6px 18px;border:1px solid var(--line);border-radius:999px;background:rgba(18,24,36,.7);backdrop-filter:blur(18px);
-  transition:transform .5s var(--ease)}
-nav .logo{font:700 18px "Space Grotesk";letter-spacing:-.03em;margin-right:14px;display:flex;align-items:center;gap:8px}
-nav .logo i{width:10px;height:10px;border-radius:3px;background:linear-gradient(135deg,var(--blue),var(--cyan));transform:rotate(45deg)}
-nav a.l{font-size:14px;color:var(--mut);padding:8px 12px;border-radius:999px;transition:.2s}
-nav a.l:hover{color:var(--fg);background:var(--sec)}
-.btn{display:inline-flex;align-items:center;gap:10px;font:600 15px Inter;padding:14px 24px;border-radius:999px;border:0;cursor:pointer;
-  background:linear-gradient(100deg,var(--blue),#4f8af0);color:#fff;box-shadow:0 10px 40px -10px var(--blue);transition:transform .25s var(--ease),box-shadow .25s}
-.btn:hover{transform:translateY(-2px);box-shadow:0 16px 48px -8px var(--blue)}
-.btn.ghost{background:transparent;border:1px solid var(--line);box-shadow:none;color:var(--fg)}
-.btn.ghost:hover{background:var(--sec)}
-.btn.sm{padding:9px 18px;font-size:14px}
+/* nav */
+nav{position:fixed;top:16px;left:50%;translate:-50% 0;z-index:90;display:flex;align-items:center;gap:4px;padding:6px 6px 6px 18px;border:1px solid var(--line);border-radius:999px;background:rgba(14,19,30,.72);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);transition:transform .6s var(--ease)}
+nav.hide{transform:translateY(-90px)}
+nav img{height:20px;margin-right:12px;display:block}
+nav a.l{font-size:14px;color:var(--mut);padding:8px 13px;border-radius:99px;transition:.2s}nav a.l:hover{color:var(--fg);background:var(--sec)}
 @media(max-width:760px){nav a.l{display:none}}
+.btn{display:inline-flex;align-items:center;gap:10px;font:600 15px Inter;padding:15px 26px;border-radius:99px;background:linear-gradient(100deg,var(--blue),color-mix(in srgb,var(--blue) 70%,#fff));color:#fff;box-shadow:0 12px 40px -12px var(--blue);position:relative;overflow:hidden;will-change:transform}
+.btn::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.35) 50%,transparent 70%);transform:translateX(-120%);animation:shine 4s 1.5s infinite}
+@keyframes shine{to{transform:translateX(120%)}}
+.btn.ghost{background:rgba(255,255,255,.04);border:1px solid var(--line);box-shadow:none}.btn.ghost::after{display:none}
+.btn.sm{padding:9px 18px;font-size:14px}
+
+/* ============ APP WINDOW (recreation of the real UI) ============ */
+.winc{container-type:inline-size;width:100%}
+.win{--a:var(--blue);--a2:var(--cyan);display:grid;grid-template-columns:17.5cqw 1fr;aspect-ratio:16/10;border-radius:1.5cqw;overflow:hidden;position:relative;background:radial-gradient(90cqw 60cqw at 70% 0,#10193a,transparent 60%),#070a12;border:1px solid rgba(149,166,190,.2);box-shadow:0 5cqw 12cqw -3cqw rgba(0,0,0,.85),0 0 0 1px rgba(255,255,255,.03) inset;font-size:1.2cqw;line-height:1.35;color:#e9edf5;text-align:left;letter-spacing:0}
+.win svg{width:1.55cqw;height:1.55cqw;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.sb{border-right:1px solid rgba(149,166,190,.14);padding:1.3cqw 1.2cqw;display:flex;flex-direction:column;background:rgba(7,10,18,.8)}
+.tl{display:flex;gap:.55cqw;margin-bottom:.9cqw}.tl b{width:.9cqw;height:.9cqw;border-radius:50%}
+.tl b:nth-child(1){background:#ff5f57}.tl b:nth-child(2){background:#febc2e}.tl b:nth-child(3){background:#28c840}
+.sb .logo{width:8.4cqw;margin:0 0 1.2cqw .2cqw;display:block}
+.nv{display:flex;flex-direction:column;gap:.35cqw}
+.ni{display:flex;align-items:center;gap:.9cqw;padding:.95cqw 1.1cqw;border-radius:1cqw;color:#aab3c2;font-size:1.25cqw;border:1px solid transparent;transition:.5s var(--ease)}
+.ni.on{color:#fff;background:color-mix(in srgb,var(--a) 22%,transparent);border-color:var(--a);box-shadow:0 0 2cqw -.4cqw var(--a)}
+.pm{margin-top:auto;border-radius:1.1cqw;padding:1.1cqw;text-align:center;font-weight:600;font-size:1cqw;background:linear-gradient(160deg,color-mix(in srgb,var(--a) 30%,transparent),transparent);border:1px solid color-mix(in srgb,var(--a) 40%,transparent)}
+.pm svg{color:var(--a);width:1.8cqw;height:1.8cqw;margin-bottom:.3cqw}.pm small{display:block;font-weight:400;color:#8f98a8;font-size:.85cqw}
+.mn{padding:1.6cqw 2cqw;display:flex;flex-direction:column;min-width:0;min-height:0}
+.tb{display:flex;justify-content:space-between;align-items:center;margin-bottom:1.5cqw}
+.sp{display:flex;align-items:center;gap:.9cqw;width:34cqw;padding:.9cqw 1.3cqw;border-radius:2cqw;border:1px solid rgba(149,166,190,.2);background:rgba(255,255,255,.03);color:#8f98a8;font-size:1.15cqw;transition:.4s}
+.sp kbd{margin-left:auto;font:inherit;font-size:.95cqw;padding:.2cqw .7cqw;border-radius:.6cqw;background:rgba(255,255,255,.07)}
+.sp.f{border-color:var(--a);color:#fff;box-shadow:0 0 0 .3cqw color-mix(in srgb,var(--a) 25%,transparent)}
+.pb{display:flex;align-items:center;gap:.9cqw;padding:.7cqw 1.4cqw;border-radius:1.2cqw;background:color-mix(in srgb,var(--a) 20%,transparent);border:1px solid color-mix(in srgb,var(--a) 45%,transparent);font-weight:600;font-size:1.1cqw}
+.pb svg{color:var(--a)}.pb small{display:block;font-weight:400;font-size:.85cqw;color:#9fb0d8}
+.ttl{font:700 2.7cqw "Space Grotesk";letter-spacing:-.03em;line-height:1.1}.cap{color:#7d8798;font-size:1.05cqw;margin:.3cqw 0 1.1cqw}
+.chips{display:flex;gap:.8cqw;margin-bottom:1.3cqw}.chip{padding:.55cqw 1.3cqw;border-radius:.9cqw;background:rgba(255,255,255,.05);border:1px solid rgba(149,166,190,.14);font-size:1.05cqw;color:#aab3c2}
+.chip.on{background:color-mix(in srgb,var(--a) 35%,#0a0f20);border-color:var(--a);color:#fff}
+.screens{position:relative;flex:1;min-height:0}
+.scr{position:absolute;inset:0;opacity:0;visibility:hidden;transform:translateY(1.6cqw);transition:opacity .6s var(--ease),transform .7s var(--ease),visibility .6s}
+.scr.on{opacity:1;visibility:visible;transform:none}
+.row{display:flex;justify-content:space-between;align-items:baseline;margin:0 0 .9cqw;font:600 1.5cqw "Space Grotesk";letter-spacing:-.02em}.row small{font:400 1cqw Inter;color:var(--a2)}
+.pg{display:grid;grid-template-columns:repeat(6,1fr);gap:1.2cqw}
+.po{aspect-ratio:2/3;border-radius:1cqw;position:relative;overflow:hidden;background:radial-gradient(120% 80% at 75% 15%,hsl(var(--h) 85% 58%/.95),transparent 62%),linear-gradient(165deg,hsl(var(--h) 60% 30%),hsl(calc(var(--h) + 35) 55% 8%));box-shadow:0 .6cqw 1.6cqw -.6cqw rgba(0,0,0,.7)}
+.po::before{content:"";position:absolute;width:150%;aspect-ratio:1;border-radius:50%;left:-25%;bottom:-70%;border:.18cqw solid rgba(255,255,255,.18);box-shadow:0 0 0 1.6cqw rgba(255,255,255,.04),0 0 0 3.2cqw rgba(255,255,255,.03)}
+.po::after{content:"";position:absolute;inset:auto 0 0;height:55%;background:linear-gradient(transparent,rgba(0,0,0,.72))}
+.po span{position:absolute;left:.9cqw;right:.8cqw;bottom:.8cqw;z-index:1;font:700 .95cqw "Space Grotesk";letter-spacing:.06em;text-transform:uppercase;line-height:1.15}
+.po u{position:absolute;z-index:1;top:.7cqw;right:.7cqw;text-decoration:none;font-size:.8cqw;font-weight:600;padding:.2cqw .6cqw;border-radius:.5cqw;background:rgba(0,0,0,.5)}
+.ls{display:grid;grid-template-columns:1.7fr 1fr;gap:1.4cqw;height:100%}
+.panel{border:1px solid rgba(149,166,190,.14);border-radius:1.3cqw;background:rgba(255,255,255,.02);overflow:hidden}
+.ph{display:flex;justify-content:space-between;padding:1cqw 1.4cqw;border-bottom:1px solid rgba(149,166,190,.12);font-weight:600;font-size:1.15cqw}.ph small{font-weight:400;color:#7d8798}
+.ch{display:grid;grid-template-columns:3.4cqw 1fr 9cqw;gap:1.1cqw;align-items:center;padding:.85cqw 1.4cqw;border-bottom:1px solid rgba(149,166,190,.07);font-size:1.15cqw}
+.ch.hl{background:color-mix(in srgb,var(--a) 14%,transparent)}
+.ch i{width:3.4cqw;height:3.4cqw;border-radius:.9cqw;display:grid;place-items:center;font:700 1cqw "Space Grotesk";font-style:normal;background:linear-gradient(135deg,hsl(var(--h) 70% 45%),hsl(calc(var(--h) + 30) 70% 28%))}
+.ch small{display:block;color:#7d8798;font-size:.95cqw}
+.bar{height:.4cqw;border-radius:1cqw;background:rgba(255,255,255,.1);overflow:hidden}.bar b{display:block;height:100%;background:linear-gradient(90deg,var(--a),var(--a2));border-radius:1cqw}
+.pv{display:flex;flex-direction:column;height:100%}
+.vid{flex:1;margin:1.1cqw;border-radius:1cqw;position:relative;overflow:hidden;background:radial-gradient(80% 70% at 70% 25%,color-mix(in srgb,var(--a2) 55%,transparent),transparent 62%),linear-gradient(150deg,#16295e,#080c18)}
+.vid .lv{position:absolute;top:.9cqw;left:.9cqw;background:#e5484d;font:700 .8cqw Inter;letter-spacing:.1em;padding:.25cqw .7cqw;border-radius:.5cqw}
+.vid .pl{position:absolute;inset:0;margin:auto;width:5cqw;height:5cqw;border-radius:50%;background:rgba(255,255,255,.14);backdrop-filter:blur(8px);display:grid;place-items:center}.vid .pl svg{width:2cqw;height:2cqw;fill:#fff;stroke:none;margin-left:.3cqw}
+.vid .bar{position:absolute;left:1cqw;right:1cqw;bottom:1cqw}
+.pi{padding:0 1.4cqw 1.2cqw;font-size:1.1cqw}.pi small{color:#7d8798;display:block}
+.sr{display:grid;grid-template-columns:22cqw 1fr;gap:2cqw;height:100%}
+.sr .po{aspect-ratio:auto;height:100%;max-height:31cqw}
+.se{display:grid;grid-template-columns:11cqw 1fr auto;gap:1.2cqw;align-items:center;padding:.8cqw;border-radius:1.1cqw;background:rgba(255,255,255,.035);margin-bottom:.8cqw;font-size:1.15cqw}
+.se .th{height:6.2cqw;border-radius:.8cqw;background:radial-gradient(80% 90% at 70% 20%,hsl(var(--h) 80% 50%/.9),transparent 65%),linear-gradient(150deg,hsl(var(--h) 55% 24%),#0a0f1e)}
+.se small{display:block;color:#7d8798;font-size:.95cqw}.se em{font-style:normal;font-size:1cqw;font-weight:600;color:var(--a2);padding:.5cqw 1.1cqw;border-radius:.8cqw;border:1px solid color-mix(in srgb,var(--a2) 40%,transparent)}
+.sbox{padding:1.3cqw 1.8cqw;border-radius:1.6cqw;border:1px solid var(--a);background:color-mix(in srgb,var(--a) 10%,transparent);font-size:2cqw;font-family:"Space Grotesk";margin-bottom:1.4cqw;box-shadow:0 0 0 .4cqw color-mix(in srgb,var(--a) 18%,transparent)}
+.sbox::after{content:"";display:inline-block;width:.18cqw;height:2cqw;background:var(--a2);margin-left:.3cqw;vertical-align:middle;animation:bl 1s steps(2) infinite}@keyframes bl{50%{opacity:0}}
+.gl{font:600 .95cqw Inter;letter-spacing:.16em;text-transform:uppercase;color:#7d8798;margin:1cqw 0 .6cqw}
+.rs{display:flex;align-items:center;gap:1.1cqw;padding:.7cqw .9cqw;border-radius:1cqw;background:rgba(255,255,255,.035);margin-bottom:.5cqw;font-size:1.15cqw}.rs i{width:3cqw;height:3cqw;border-radius:.8cqw;background:linear-gradient(135deg,hsl(var(--h) 75% 50%),hsl(calc(var(--h) + 30) 60% 25%))}.rs em{margin-left:auto;font-style:normal;font-size:.9cqw;color:var(--a2)}
+.dr1{display:flex;gap:1.3cqw;align-items:center;padding:1cqw;border-radius:1.2cqw;background:rgba(255,255,255,.035);margin-bottom:.9cqw;font-size:1.15cqw}
+.dr1 .po{width:5cqw;flex:none;border-radius:.7cqw}.dr1 .po::before,.dr1 .po span{display:none}.dr1>div{flex:1}.dr1 .m{display:flex;justify-content:space-between;margin-bottom:.6cqw}.dr1 small{color:#7d8798;font-size:.95cqw}
+.stg{display:flex;align-items:center;gap:1cqw;margin-top:auto;padding:1cqw 1.3cqw;border-radius:1.1cqw;border:1px solid color-mix(in srgb,var(--a2) 30%,transparent);background:color-mix(in srgb,var(--a2) 7%,transparent);font-size:1.05cqw}.stg svg{color:var(--a2)}.stg .bar{flex:1}
+.hc{display:grid;grid-template-columns:repeat(3,1fr);gap:1.3cqw;margin-bottom:1.6cqw}
+.lc{height:11.5cqw;border-radius:1.2cqw;padding:1.1cqw;position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;background:radial-gradient(90% 90% at 80% 10%,hsl(var(--h) 80% 55%/.9),transparent 60%),linear-gradient(150deg,hsl(var(--h) 55% 24%),#090d18);font:700 1.3cqw "Space Grotesk"}
+.lc small{font:400 .95cqw Inter;color:#cfd8ea;margin-bottom:.6cqw}.lc .bar{background:rgba(255,255,255,.2)}
+@media(max-width:700px){.win{grid-template-columns:0 1fr}.sb{display:none}}
 
 /* hero */
-.hero{min-height:100vh;padding:150px 0 60px;display:flex;align-items:center;overflow:hidden}
-.blob{position:absolute;border-radius:50%;filter:blur(90px);opacity:.45;animation:float 14s ease-in-out infinite}
-.b1{width:480px;height:480px;background:var(--blue);top:-120px;right:-80px}
-.b2{width:360px;height:360px;background:var(--cyan);bottom:-60px;left:-100px;opacity:.22;animation-delay:-6s}
-@keyframes float{50%{transform:translate(40px,-30px) scale(1.1)}}
-.hero h1{font-size:clamp(52px,9vw,128px);margin:22px 0 26px}
-.hero h1 .ln{display:block;overflow:hidden;padding-bottom:.08em}
-.hero h1 .ln span{display:inline-block;transform:translateY(110%);animation:up 1s var(--ease) forwards}
-.hero h1 .ln:nth-child(2) span{animation-delay:.12s}
-@keyframes up{to{transform:none}}
-.hero p.lead{max-width:540px;color:var(--mut);font-size:18px}
-.cta{display:flex;flex-wrap:wrap;gap:12px;margin:34px 0 14px}
-.fine{font-size:13px;color:var(--mut)}
-.stage{perspective:1600px;margin-top:70px}
-.tilt{transform-style:preserve-3d;transition:transform .2s ease-out}
-.fade{opacity:0;transform:translateY(30px);animation:fin 1s .5s var(--ease) forwards}
-@keyframes fin{to{opacity:1;transform:none}}
-
-/* app mockup */
-.app{display:grid;grid-template-columns:64px 1fr;height:460px;border-radius:20px;overflow:hidden;border:1px solid var(--line);
-  background:var(--card);box-shadow:0 60px 120px -30px rgba(0,0,0,.8),0 0 0 1px rgba(255,255,255,.03) inset}
-.side{background:#0c111c;border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:14px;padding:16px 0}
-.side .dots{display:flex;gap:5px;margin-bottom:10px}
-.side .dots b{width:8px;height:8px;border-radius:50%;background:#2a3244}
-.side .ic{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:var(--mut);font-size:15px;transition:.3s}
-.side .ic.on{background:linear-gradient(135deg,var(--blue),var(--cyan));color:#fff;box-shadow:0 6px 20px -4px var(--blue)}
-.main{padding:18px 20px;display:flex;flex-direction:column;gap:14px;min-width:0}
-.top{display:flex;justify-content:space-between;align-items:center}
-.top h4{font:600 18px "Space Grotesk"}
-.pill{background:var(--sec);border:1px solid var(--line);border-radius:999px;padding:6px 14px;font-size:12px;color:var(--mut);width:180px}
-.screens{position:relative;flex:1;min-height:0}
-.scr{position:absolute;inset:0;opacity:0;transform:translateY(14px) scale(.99);transition:.6s var(--ease);pointer-events:none}
-.scr.on{opacity:1;transform:none}
-.live{display:grid;grid-template-columns:1.6fr 1fr;gap:14px;height:100%}
-.player{border-radius:14px;position:relative;overflow:hidden;background:
-  radial-gradient(circle at 70% 30%,rgba(89,200,232,.5),transparent 45%),linear-gradient(135deg,#16295e,#0a1020)}
-.player::after{content:"LIVE";position:absolute;top:12px;left:12px;font:700 10px Inter;letter-spacing:.12em;padding:4px 8px;border-radius:5px;background:#e5484d}
-.player .bar{position:absolute;left:14px;right:14px;bottom:14px;height:4px;border-radius:4px;background:rgba(255,255,255,.2)}
-.player .bar i{display:block;height:100%;width:62%;border-radius:4px;background:var(--cyan);animation:prog 6s linear infinite}
-@keyframes prog{from{width:10%}to{width:96%}}
-.chs{display:flex;flex-direction:column;gap:8px;overflow:hidden}
-.ch{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:11px;background:var(--sec);font-size:13px}
-.ch i{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--blue),var(--cyan));opacity:.85}
-.ch small{display:block;color:var(--mut);font-size:11px}
-.ch.hl{outline:1px solid var(--blue);background:rgba(62,113,233,.14)}
-.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;height:100%}
-.po{border-radius:11px;aspect-ratio:2/3;position:relative;overflow:hidden;animation:pop .7s var(--ease) both}
-.po::after{content:"";position:absolute;inset:auto 0 0;height:45%;background:linear-gradient(transparent,rgba(0,0,0,.6))}
-@keyframes pop{from{opacity:0;transform:translateY(16px)}}
-.eps{display:flex;flex-direction:column;gap:8px}
-.seas{display:flex;gap:8px;margin-bottom:4px}
-.seas span{font-size:12px;padding:5px 12px;border-radius:999px;background:var(--sec);color:var(--mut)}
-.seas span.on{background:var(--blue);color:#fff}
-.ep{display:grid;grid-template-columns:90px 1fr auto;gap:12px;align-items:center;padding:8px;border-radius:12px;background:var(--sec);font-size:13px}
-.ep i{height:50px;border-radius:8px;background:linear-gradient(120deg,#223a7a,#1a8aa8)}
-.ep small{color:var(--mut);font-size:11px;display:block}
-.ep b{font-size:11px;color:var(--cyan);font-weight:600}
-.srch{display:flex;flex-direction:column;gap:9px}
-.srch .q{padding:11px 14px;border-radius:12px;border:1px solid var(--blue);background:rgba(62,113,233,.1);font-size:14px}
-.srch .q::after{content:"";display:inline-block;width:1px;height:14px;background:var(--cyan);margin-left:2px;vertical-align:middle;animation:blink 1s steps(2) infinite}
-@keyframes blink{50%{opacity:0}}
-.grp{font:600 11px Inter;letter-spacing:.12em;color:var(--mut);text-transform:uppercase;margin-top:4px}
-.chip{display:inline-block;margin-left:auto;font-size:10px;padding:3px 8px;border-radius:99px;background:var(--sec);color:var(--cyan)}
-@media(max-width:700px){.app{grid-template-columns:48px 1fr;height:380px}.live{grid-template-columns:1fr}.chs{display:none}.grid{grid-template-columns:repeat(3,1fr)}.pill{display:none}}
+.hero{padding:150px 0 40px;overflow:hidden;position:relative}
+.blob{position:absolute;border-radius:50%;filter:blur(100px);pointer-events:none}
+.b1{width:520px;height:520px;background:var(--blue);opacity:.38;top:-160px;right:-120px}.b2{width:380px;height:380px;background:var(--cyan);opacity:.16;top:360px;left:-140px}
+.hero h1{font-size:clamp(54px,10vw,144px);margin:26px 0 28px;letter-spacing:-.05em}
+.hero h1 .ln{display:block}
+.lead{max-width:560px;color:var(--mut);font-size:19px}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin:34px 0 16px}.fine{font-size:13px;color:var(--mut)}
+.stage{perspective:1800px;margin-top:80px;position:relative}.tilt{transform-origin:50% 100%;will-change:transform}
+.fl{position:absolute;z-index:3;padding:10px 16px;border-radius:14px;font:600 13px Inter;background:rgba(17,23,36,.8);border:1px solid var(--line);backdrop-filter:blur(14px);box-shadow:0 20px 50px -20px #000;display:flex;gap:8px;align-items:center}
+.fl i{width:8px;height:8px;border-radius:50%;background:var(--cyan);box-shadow:0 0 12px var(--cyan)}
+@media(max-width:900px){.fl{display:none}}
 
 /* marquee */
-.marq{border-block:1px solid var(--line);padding:26px 0;overflow:hidden;background:rgba(18,24,36,.4)}
-.track{display:flex;gap:60px;width:max-content;animation:mq 32s linear infinite}
-.track span{font:600 clamp(28px,4vw,48px) "Space Grotesk";letter-spacing:-.03em;color:transparent;-webkit-text-stroke:1px rgba(149,166,190,.5);white-space:nowrap}
-.track span.f{color:var(--fg);-webkit-text-stroke:0}
-@keyframes mq{to{transform:translateX(-50%)}}
+.marq{border-block:1px solid var(--line);padding:30px 0;overflow:hidden;background:rgba(17,23,36,.45)}
+.track{display:flex;gap:56px;width:max-content}.track span{font:600 clamp(30px,4.4vw,56px) "Space Grotesk";letter-spacing:-.04em;white-space:nowrap;color:transparent;-webkit-text-stroke:1px rgba(156,165,179,.55);display:flex;align-items:center;gap:56px}
+.track span::after{content:"✦";font-size:.5em;color:var(--cyan);-webkit-text-stroke:0}.track span.f{color:var(--fg);-webkit-text-stroke:0}
 
-/* sticky showcase */
-.show{display:grid;grid-template-columns:1.15fr 1fr;gap:70px}
-.show .sticky{position:sticky;top:110px;align-self:start}
-.steps{display:flex;flex-direction:column}
-.step{min-height:62vh;display:flex;flex-direction:column;justify-content:center;opacity:.28;transition:opacity .5s;border-left:1px solid var(--line);padding-left:34px;position:relative}
-.step.on{opacity:1}
-.step::before{content:"";position:absolute;left:-1px;top:30%;height:0;width:2px;background:linear-gradient(var(--blue),var(--cyan));transition:height .6s var(--ease)}
-.step.on::before{height:40%}
-.step .n{font:600 13px Inter;color:var(--cyan);margin-bottom:14px}
-.step h3{font-size:clamp(34px,4vw,52px);margin-bottom:16px}
-.step p{color:var(--mut);max-width:400px}
-@media(max-width:900px){.show{grid-template-columns:1fr}.show .sticky{position:relative;top:0}.step{min-height:auto;padding:30px 0 30px 24px}}
+/* pinned scene */
+.scene{height:100vh;display:flex;align-items:center;padding:84px 0 24px;overflow:hidden}
+.scene .wrap{display:grid;grid-template-columns:.72fr 1.5fr;gap:56px;align-items:center;width:100%}
+.scene h2{font-size:clamp(34px,4.4vw,60px);margin:16px 0 28px}
+.steps{display:flex;flex-direction:column;position:relative;border-left:1px solid var(--line)}
+.st{text-align:left;padding:13px 0 13px 24px;position:relative;opacity:.4;transition:opacity .4s}
+.st b{font:600 22px "Space Grotesk";letter-spacing:-.02em;display:flex;gap:12px;align-items:baseline}.st b em{font:600 12px Inter;color:var(--cyan);font-style:normal}
+.st p{color:var(--mut);font-size:15px;max-height:0;overflow:hidden;opacity:0;transition:max-height .6s var(--ease),opacity .6s,margin .6s;max-width:340px}
+.st.on{opacity:1}.st.on p{max-height:90px;opacity:1;margin-top:8px}
+.st::before{content:"";position:absolute;left:-1.5px;top:12px;bottom:12px;width:2px;background:linear-gradient(var(--blue),var(--cyan));transform:scaleY(0);transform-origin:top;transition:transform .5s var(--ease)}.st.on::before{transform:scaleY(1)}
+.sw{position:relative;perspective:1600px}.sw::before{content:"";position:absolute;inset:-12% -6%;background:radial-gradient(closest-side,color-mix(in srgb,var(--blue) 26%,transparent),transparent);filter:blur(30px);z-index:-1}
+@media(max-width:900px){.scene{height:auto;min-height:100vh;align-items:flex-start;padding-top:80px}.scene .wrap{grid-template-columns:1fr;gap:24px}.scene h2{margin-bottom:12px}.steps{order:3}.st b{font-size:18px}.sw{order:2}}
 
-/* sources */
-.srcs{display:grid;grid-template-columns:1fr 160px 1fr;gap:20px;align-items:center;margin-top:60px}
-.col{display:flex;flex-direction:column;gap:16px}
-.sc{padding:22px 24px;border-radius:18px;background:var(--card);border:1px solid var(--line);transition:.4s var(--ease)}
-.sc:hover{border-color:rgba(62,113,233,.6);transform:translateX(6px)}
-.sc h3{font-size:20px;margin-bottom:6px;letter-spacing:-.02em}
-.sc p{font-size:14px;color:var(--mut)}
-.sc code{font:12px ui-monospace,monospace;color:var(--cyan);display:block;margin-top:10px;word-break:break-all}
-.hub{position:relative;aspect-ratio:1;border-radius:50%;display:grid;place-items:center}
-.hub::before,.hub::after{content:"";position:absolute;inset:0;border-radius:50%;border:1px solid var(--blue);animation:ring 3s ease-out infinite}
-.hub::after{animation-delay:1.5s}
-@keyframes ring{from{transform:scale(.6);opacity:.9}to{transform:scale(1.6);opacity:0}}
-.hub b{width:78px;height:78px;border-radius:24px;background:linear-gradient(135deg,var(--blue),var(--cyan));display:grid;place-items:center;font:700 34px "Space Grotesk";box-shadow:0 0 60px -6px var(--blue);transform:rotate(45deg)}
-.hub b span{transform:rotate(-45deg)}
-.note{margin-top:34px;padding:16px 20px;border-radius:14px;background:rgba(89,200,232,.07);border:1px solid rgba(89,200,232,.2);font-size:14px;color:var(--mut)}
-.note strong{color:var(--cyan)}
-@media(max-width:860px){.srcs{grid-template-columns:1fr}.hub{width:100px;margin:auto}}
+/* sources diagram */
+.dia{max-width:900px;margin:70px auto 0;position:relative}
+.r3{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.sc{padding:22px;border-radius:20px;background:var(--card);border:1px solid var(--line);text-align:center;transition:.4s var(--ease);position:relative;overflow:hidden}
+.sc:hover{border-color:color-mix(in srgb,var(--blue) 70%,transparent);transform:translateY(-4px)}
+.sc h3{font-size:19px;margin:12px 0 6px;letter-spacing:-.02em}.sc p{font-size:13.5px;color:var(--mut);line-height:1.5}
+.sc .ic{width:46px;height:46px;border-radius:14px;margin:auto;display:grid;place-items:center;background:color-mix(in srgb,var(--blue) 18%,transparent);color:var(--cyan)}
+.sc .ic svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.cn{display:block;width:100%;height:150px;overflow:visible}.cn path{fill:none;stroke:url(#lg);stroke-width:2;stroke-linecap:round}.cn path.bg{stroke:rgba(149,166,190,.18);stroke-dasharray:3 6}
+.hub{width:96px;height:96px;margin:-4px auto;border-radius:30px;position:relative;display:grid;place-items:center;background:linear-gradient(135deg,var(--blue),var(--cyan));box-shadow:0 0 80px -8px var(--blue);rotate:45deg}
+.hub span{rotate:-45deg;font:700 40px "Space Grotesk"}.hub::before,.hub::after{content:"";position:absolute;inset:0;border-radius:30px;border:1px solid var(--blue);animation:ring 3.2s ease-out infinite}.hub::after{animation-delay:1.6s}
+@keyframes ring{from{transform:scale(1);opacity:.9}to{transform:scale(2);opacity:0}}
+.out{padding:18px;border-radius:18px;text-align:center;font:600 20px "Space Grotesk";letter-spacing:-.02em;background:linear-gradient(180deg,color-mix(in srgb,var(--blue) 16%,transparent),transparent);border:1px solid color-mix(in srgb,var(--blue) 35%,transparent)}.out small{display:block;font:400 13px Inter;color:var(--mut);margin-top:4px}
+.note{margin:56px auto 0;max-width:760px;padding:18px 22px;border-radius:16px;background:color-mix(in srgb,var(--cyan) 7%,transparent);border:1px solid color-mix(in srgb,var(--cyan) 22%,transparent);font-size:14.5px;color:var(--mut);text-align:center}.note b{color:var(--cyan)}
+@media(max-width:700px){.r3{grid-template-columns:1fr}.cn{height:90px}}
 
-/* bento */
-.bento{display:grid;grid-template-columns:repeat(6,1fr);gap:16px;margin-top:60px}
-.bx{position:relative;overflow:hidden;padding:28px;border-radius:24px;background:var(--card);border:1px solid var(--line);min-height:230px;transition:.4s var(--ease)}
-.bx::before{content:"";position:absolute;inset:0;opacity:0;transition:.4s;background:radial-gradient(400px circle at var(--mx,50%) var(--my,50%),rgba(62,113,233,.22),transparent 60%)}
-.bx:hover::before{opacity:1}.bx:hover{border-color:rgba(62,113,233,.45)}
-.bx>*{position:relative}
-.bx h3{font-size:24px;margin:16px 0 8px;letter-spacing:-.025em}
-.bx p{font-size:14px;color:var(--mut)}
-.bx .ico{width:44px;height:44px;border-radius:13px;display:grid;place-items:center;background:var(--sec);font-size:20px}
-.s2{grid-column:span 2}.s3{grid-column:span 3}.s4{grid-column:span 4}
-.bx.big{background:linear-gradient(140deg,#15286a,#0e1a3f 60%,#0b2733)}
-.stat{font:700 64px "Space Grotesk";letter-spacing:-.05em}
-@media(max-width:900px){.bento{grid-template-columns:1fr 1fr}.s2,.s3,.s4{grid-column:span 2}}
+/* horizontal gallery */
+.hs{height:100vh;overflow:hidden;display:flex;align-items:center}
+.ht{display:flex;gap:28px;padding:0 8vw;align-items:center;width:max-content;will-change:transform;perspective:1400px}
+.hi{width:min(460px,86vw);flex:none}.hi h2{font-size:clamp(40px,5vw,72px);margin:18px 0}
+.pn{width:min(480px,84vw);height:min(540px,66vh);flex:none;border-radius:32px;padding:34px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden;background:var(--card);border:1px solid var(--line)}
+.pn::before{content:attr(data-n);position:absolute;right:26px;top:6px;font:700 150px "Space Grotesk";letter-spacing:-.06em;color:rgba(149,166,190,.07);line-height:1}
+.pn h3{font-size:34px;margin-bottom:12px;letter-spacing:-.035em;position:relative}.pn p{color:var(--mut);font-size:15.5px;position:relative;max-width:360px}
+.pn .viz{flex:1;display:grid;place-items:center;position:relative;margin:10px 0}
+.pn.b1p{background:linear-gradient(150deg,color-mix(in srgb,var(--blue) 28%,#0a1228),#0a1020 70%)}
+.rg{width:170px;height:170px;position:relative;display:grid;place-items:center;text-align:center}.rg svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);fill:none;stroke-width:9;stroke-linecap:round}.rg circle:first-child{stroke:rgba(255,255,255,.08)}.rg circle:last-child{stroke:url(#lg2);stroke-dasharray:1;stroke-dashoffset:1}
+.rg b{font:700 32px "Space Grotesk";letter-spacing:-.04em;display:block}.rg small{color:var(--mut);font-size:12px}
+.qs{width:100%;max-width:360px}.qs .q{display:flex;gap:10px;align-items:center;padding:13px 16px;border-radius:14px;border:1px solid var(--blue);background:color-mix(in srgb,var(--blue) 10%,transparent);font-size:15px}.qs .q kbd{margin-left:auto;font:inherit;font-size:12px;color:var(--mut)}
+.qs .q span::after{content:"";display:inline-block;width:1.5px;height:16px;background:var(--cyan);margin-left:2px;vertical-align:middle;animation:bl 1s steps(2) infinite}
+.qs .r{display:flex;gap:10px;align-items:center;padding:9px 12px;margin-top:8px;border-radius:12px;background:rgba(255,255,255,.04);font-size:14px}.qs .r em{margin-left:auto;font-style:normal;font-size:11px;color:var(--cyan)}.qs .r i{width:24px;height:24px;border-radius:7px;background:linear-gradient(135deg,var(--blue),var(--cyan))}
+.fan{position:relative;width:240px;height:170px;container-type:inline-size}.fan .po{position:absolute;width:92px;left:50%;top:0;margin-left:-46px;transform-origin:50% 130%}
+.fan .po span{display:none}
+.lk{width:100%;max-width:320px}.lk .k{display:flex;gap:10px;justify-content:center;margin-bottom:18px}.lk .k i{width:14px;height:14px;border-radius:50%;background:var(--cyan);box-shadow:0 0 14px var(--cyan)}.lk .k i:last-child{background:rgba(255,255,255,.15);box-shadow:none}
+.lk .row2{display:flex;justify-content:space-between;font-size:13px;color:var(--mut);margin:10px 0 6px}
+.lk .tr{height:6px;border-radius:6px;background:rgba(255,255,255,.1);overflow:hidden}.lk .tr u{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--blue),var(--cyan));border-radius:6px}
+.pin{display:flex;gap:10px;justify-content:center;margin-bottom:10px}.pin i{width:46px;height:56px;border-radius:14px;border:1px solid var(--line);background:rgba(255,255,255,.04);display:grid;place-items:center;font:700 22px "Space Grotesk";font-style:normal}
+.sws{display:flex;gap:14px;flex-wrap:wrap;justify-content:center}.sws button{width:54px;height:54px;border-radius:50%;border:2px solid transparent;outline:2px solid transparent;outline-offset:3px;background:linear-gradient(135deg,var(--c1),var(--c2));transition:.3s var(--ease)}.sws button:hover{transform:scale(1.1)}.sws button.on{outline-color:#fff}
+@media(max-width:900px){.hs{height:auto;display:block;padding:100px 0}.ht{flex-direction:column;width:100%;padding:0 24px;align-items:stretch}.hi,.pn{width:100%;height:auto;min-height:420px}}
 
 /* premium */
-.prem{display:grid;grid-template-columns:1fr 1fr;gap:60px;align-items:center}
-.dl{padding:24px;border-radius:24px;background:var(--card);border:1px solid var(--line);display:flex;flex-direction:column;gap:14px}
-.dli{display:grid;grid-template-columns:44px 1fr;gap:14px;align-items:center;padding:12px;border-radius:14px;background:var(--sec)}
-.dli i{width:44px;height:58px;border-radius:8px}
-.dli .meta{display:flex;justify-content:space-between;font-size:13px}
-.dli .meta small{color:var(--mut)}
-.pb{height:5px;border-radius:5px;background:#0c111c;margin-top:8px;overflow:hidden}
-.pb u{display:block;height:100%;width:0;border-radius:5px;background:linear-gradient(90deg,var(--blue),var(--cyan));transition:width 2.4s var(--ease)}
-.lock{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--mut);padding-top:6px}
-.lock b{color:var(--cyan);font-weight:600}
-.ticks{list-style:none;margin:26px 0 30px;display:flex;flex-direction:column;gap:12px}
-.ticks li{display:flex;gap:12px;color:var(--mut)}
-.ticks li::before{content:"✓";color:var(--cyan);font-weight:700}
-@media(max-width:860px){.prem{grid-template-columns:1fr}}
+.prem{display:grid;grid-template-columns:.9fr 1.3fr;gap:70px;align-items:center}
+.ticks{list-style:none;margin:28px 0 32px;display:flex;flex-direction:column;gap:14px}.ticks li{display:flex;gap:14px;color:var(--mut)}.ticks li::before{content:"";width:20px;height:20px;border-radius:50%;flex:none;margin-top:3px;background:color-mix(in srgb,var(--cyan) 18%,transparent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='m6 10 3 3 5-6' fill='none' stroke='%2359c8e8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.pt{perspective:1500px}.pt .winc{transform-style:preserve-3d}
+@media(max-width:900px){.prem{grid-template-columns:1fr}}
 
 /* download */
-.plat{display:grid;grid-template-columns:1.3fr 1fr;gap:20px;margin-top:56px}
-.pc{padding:36px;border-radius:28px;border:1px solid var(--line);background:var(--card);position:relative;overflow:hidden}
-.pc.main{background:linear-gradient(150deg,#142a6e,#0f1c44 55%,#0a2a36);border-color:rgba(62,113,233,.5)}
-.pc h3{font-size:30px;margin:10px 0}
-.pc p{color:var(--mut);font-size:14px;margin-bottom:24px}
-.tag{display:inline-block;font:600 11px Inter;letter-spacing:.1em;text-transform:uppercase;padding:5px 11px;border-radius:99px;background:rgba(255,255,255,.08)}
-.pc.off{opacity:.65}
-@media(max-width:860px){.plat{grid-template-columns:1fr}}
+.dlc{margin-top:60px;border-radius:36px;padding:clamp(28px,5vw,64px);position:relative;overflow:hidden;background:linear-gradient(150deg,color-mix(in srgb,var(--blue) 38%,#0b1330),#0a1020 60%,color-mix(in srgb,var(--cyan) 18%,#08121c));border:1px solid color-mix(in srgb,var(--blue) 45%,transparent);display:grid;grid-template-columns:1.2fr 1fr;gap:40px;align-items:center}
+.dlc::before{content:"";position:absolute;width:500px;height:500px;right:-120px;top:-200px;border-radius:50%;background:radial-gradient(closest-side,color-mix(in srgb,var(--cyan) 38%,transparent),transparent)}
+.dlc>*{position:relative}.dlc h3{font-size:clamp(34px,4.6vw,60px);margin-bottom:16px}.dlc p{color:#b3bdd0;margin-bottom:28px;max-width:440px}
+.tag{display:inline-block;font:600 11px Inter;letter-spacing:.12em;text-transform:uppercase;padding:6px 12px;border-radius:99px;background:rgba(255,255,255,.1);margin-bottom:18px}
+.pl2{display:flex;flex-direction:column;gap:14px}.pc{display:flex;align-items:center;gap:16px;padding:18px 20px;border-radius:20px;background:rgba(7,10,18,.55);border:1px solid var(--line)}
+.pc b{font:600 18px "Space Grotesk";letter-spacing:-.02em;display:block}.pc small{color:var(--mut);font-size:13px}.pc .ok{margin-left:auto;font-size:12px;font-weight:600;padding:5px 11px;border-radius:99px}.ok.y{background:color-mix(in srgb,var(--cyan) 20%,transparent);color:var(--cyan)}.ok.n{background:rgba(255,255,255,.08);color:var(--mut)}
+.pc svg{width:28px;height:28px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--cyan)}
+@media(max-width:900px){.dlc{grid-template-columns:1fr}}
 
-/* faq */
-.faq{max-width:780px;margin:56px auto 0}
-details{border-bottom:1px solid var(--line);padding:22px 0}
-summary{cursor:pointer;list-style:none;display:flex;justify-content:space-between;font:600 20px "Space Grotesk";letter-spacing:-.02em}
-summary::-webkit-details-marker{display:none}
-summary::after{content:"+";color:var(--cyan);font-size:26px;line-height:1;transition:transform .3s}
-details[open] summary::after{transform:rotate(45deg)}
-details p{color:var(--mut);margin-top:14px;max-width:640px}
-.center{text-align:center}.center .eyebrow{justify-content:center}.center .eyebrow::before{display:none}
-h2{font-size:clamp(38px,6vw,76px);margin:18px 0 18px}
-.sub{color:var(--mut);font-size:18px;max-width:560px}.center .sub{margin:auto}
-
-footer{border-top:1px solid var(--line);padding:50px 0 40px;color:var(--mut);font-size:13px}
-footer .row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:20px}
-footer p.d{margin-top:26px;max-width:760px;font-size:12px;opacity:.8}
-
-/* reveal */
-.rv{opacity:0;transform:translateY(40px);transition:opacity .9s var(--ease),transform .9s var(--ease);transition-delay:var(--d,0s)}
-.rv.in{opacity:1;transform:none}
-@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.rv,.fade{opacity:1;transform:none}.hero h1 .ln span{transform:none}html{scroll-behavior:auto}}
+/* faq + footer */
+.faq{max-width:800px;margin:56px auto 0}details{border-bottom:1px solid var(--line);padding:24px 0}
+summary{cursor:pointer;list-style:none;display:flex;justify-content:space-between;gap:20px;font:600 21px "Space Grotesk";letter-spacing:-.02em}summary::-webkit-details-marker{display:none}
+summary::after{content:"+";color:var(--cyan);font-size:28px;line-height:.9;transition:rotate .35s var(--ease)}details[open] summary::after{rotate:45deg}
+details p{color:var(--mut);margin-top:14px;max-width:660px}
+.ctr{text-align:center}.ctr .sub{margin:auto}
+footer{border-top:1px solid var(--line);padding:80px 0 40px;color:var(--mut);font-size:13px;overflow:hidden}
+footer .fbig{display:block;width:min(1000px,100%);margin:0 auto 40px;opacity:.12}
+footer p{max-width:760px;margin:0 auto;text-align:center;font-size:12.5px;line-height:1.7}
+.mag{display:inline-block}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
 <div id="bar"></div><div id="glow"></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+ <linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3e71e9"/><stop offset="1" stop-color="#59c8e8"/></linearGradient></defs></svg>
 
-<nav aria-label="Main">
-  <a class="logo" href="#top"><i></i>Nexora</a>
+<nav id="nav" aria-label="Main">
+  <a href="#top" aria-label="Nexora home"><img src="logo.png" alt="Nexora"></a>
   <a class="l" href="#app">The app</a><a class="l" href="#sources">Sources</a><a class="l" href="#features">Features</a><a class="l" href="#faq">FAQ</a>
   <a class="btn sm" href="#download">Download</a>
 </nav>
@@ -229,105 +222,126 @@ footer p.d{margin-top:26px;max-width:760px;font-size:12px;opacity:.8}
 <header class="hero" id="top">
   <div class="blob b1"></div><div class="blob b2"></div>
   <div class="wrap">
-    <div class="eyebrow fade">Desktop player · macOS &amp; Windows</div>
-    <h1><span class="ln"><span>Your library.</span></span><span class="ln"><span class="grad">Your stage.</span></span></h1>
-    <p class="lead fade">Point Nexora at the M3U playlist or Xtream provider you already use. It turns that source into a fast, tidy home for Live TV, Movies and Series.</p>
-    <div class="cta fade">
-      <a class="btn" href="#download">Download for macOS <span>↓</span></a>
-      <a class="btn ghost" href="#app">See it in motion</a>
+    <div class="eyebrow" data-h>Desktop player · macOS &amp; Windows</div>
+    <h1><span class="ln" data-split>Your library.</span><span class="ln grad" data-split>Your stage.</span></h1>
+    <p class="lead" data-h>Point Nexora at the M3U playlist or Xtream provider you already use, and watch it in a beautiful, fast desktop library for Live TV, Movies and Series.</p>
+    <div class="cta" data-h>
+      <span class="mag"><a class="btn" href="#download">Download for macOS <span>↓</span></a></span>
+      <span class="mag"><a class="btn ghost" href="#app">See it in action</a></span>
     </div>
-    <p class="fine fade">Free to use · Premium adds offline downloads · Nexora is a player only — no content included.</p>
-    <div class="stage fade"><div class="tilt" id="tilt"><div class="app" data-auto></div></div></div>
+    <p class="fine" data-h>Free to use · Premium adds offline downloads · Nexora is a player only — no content included.</p>
+    <div class="stage" id="stage">
+      <div class="fl" style="left:-2%;top:12%" data-sp="-90"><i></i>M3U playlist</div>
+      <div class="fl" style="right:-1%;top:30%" data-sp="-150"><i></i>Xtream provider</div>
+      <div class="fl" style="left:4%;bottom:10%" data-sp="-60"><i></i>AES-256 downloads</div>
+      <div class="tilt" id="tilt"><div id="heroWin"></div></div>
+    </div>
   </div>
 </header>
 
 <div class="marq" aria-hidden="true"><div class="track" id="track"></div></div>
 
 <main>
-<section id="app">
+<section class="scene" id="app">
   <div class="wrap">
-    <div class="eyebrow rv">The app</div>
-    <h2 class="rv">One window.<br><span class="grad">Everything you watch.</span></h2>
-    <p class="sub rv">Scroll through the app. Your own library appears once you connect a source.</p>
-    <div class="show" style="margin-top:60px">
-      <div class="sticky"><div class="app" id="showApp"></div></div>
+    <div>
+      <div class="eyebrow">The app</div>
+      <h2>One window.<br><span class="grad">Everything you watch.</span></h2>
       <div class="steps" id="steps">
-        <div class="step on" data-s="live"><div class="n">01 — Live TV</div><h3>Channels, sorted the way your provider sorts them.</h3><p>Provider-native categories and instant filtering keep even huge channel lists quick to move through.</p></div>
-        <div class="step" data-s="movies"><div class="n">02 — Movies</div><h3>A poster wall you can actually browse.</h3><p>Artwork, details, sorting and filters. Play now or save to your Watchlist for later.</p></div>
-        <div class="step" data-s="series"><div class="n">03 — Series</div><h3>Seasons, episodes, and exactly where you left off.</h3><p>Jump between episodes and continue from the right one with saved progress.</p></div>
-        <div class="step" data-s="search"><div class="n">04 — Search</div><h3>One box for channels, movies and series.</h3><p>Type once and search across your whole connected library at the same time.</p></div>
+        <button class="st on"><b><em>01</em>Live TV</b><p>Provider-native categories, instant filtering and a live preview beside the list.</p></button>
+        <button class="st"><b><em>02</em>Movies</b><p>A poster wall with genres and sorting. Play now or save it to your Watchlist.</p></button>
+        <button class="st"><b><em>03</em>Series</b><p>Seasons, episodes and exactly where you left off, with saved progress.</p></button>
+        <button class="st"><b><em>04</em>Search</b><p>One box for channels, movies and series across everything you've connected.</p></button>
+        <button class="st"><b><em>05</em>Downloads</b><p>Premium: encrypted offline copies with live progress, pause and resume.</p></button>
       </div>
     </div>
+    <div class="sw"><div id="sceneWin"></div></div>
   </div>
 </section>
 
-<section id="sources" style="background:linear-gradient(transparent,rgba(18,24,36,.5),transparent)">
-  <div class="wrap">
-    <div class="eyebrow rv">Bring your own source</div>
-    <h2 class="rv">You bring the source.<br><span class="grad">We bring the stage.</span></h2>
-    <p class="sub rv">Nexora connects to compatible sources you already have. Add them in Settings → Sources.</p>
-    <div class="srcs">
-      <div class="col">
-        <div class="sc rv"><h3>M3U playlist URL</h3><p>Paste a link and import it directly.</p><code>https://your-provider/playlist.m3u</code></div>
-        <div class="sc rv" style="--d:.1s"><h3>Local playlist file</h3><p>Import an M3U file or paste M3U text.</p><code>my-playlist.m3u</code></div>
+<section class="pad" id="sources">
+  <div class="wrap ctr">
+    <div class="eyebrow">Bring your own source</div>
+    <h2 data-split>You bring the source.<br><span class="grad">We bring the stage.</span></h2>
+    <p class="sub" data-r>Nexora connects to compatible sources you already have. Add them in Settings → Sources.</p>
+    <div class="dia" id="dia">
+      <div class="r3">
+        <div class="sc" data-r><div class="ic"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3A4 4 0 0 0 11 18.700l1-1"/></svg></div><h3>M3U playlist URL</h3><p>Paste a link and import it directly.</p></div>
+        <div class="sc" data-r><div class="ic"><svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/></svg></div><h3>Local file</h3><p>Import an M3U file or paste M3U text.</p></div>
+        <div class="sc" data-r><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1.500"/><rect x="3" y="14" width="18" height="6" rx="1.500"/><path d="M7 7h.01M7 17h.01"/></svg></div><h3>Xtream provider</h3><p>Credentials stay in the secure desktop vault.</p></div>
       </div>
-      <div class="hub rv"><b><span>N</span></b></div>
-      <div class="col">
-        <div class="sc rv" style="--d:.15s"><h3>Xtream provider</h3><p>Credentials are kept in the secure desktop credential vault.</p><code>server · username · ••••••••</code></div>
-        <div class="sc rv" style="--d:.25s"><h3>Side by side</h3><p>Manage several playlists and providers together.</p></div>
+      <svg class="cn" viewBox="0 0 900 150" preserveAspectRatio="none"><defs><linearGradient id="lg" x1="0" x2="1"><stop offset="0" stop-color="#3e71e9"/><stop offset="1" stop-color="#59c8e8"/></linearGradient></defs>
+        <path class="bg" d="M150 0C150 90 450 60 450 150M450 0V150M750 0C750 90 450 60 450 150"/>
+        <path class="dr" pathLength="1" d="M150 0C150 90 450 60 450 150"/><path class="dr" pathLength="1" d="M450 0V150"/><path class="dr" pathLength="1" d="M750 0C750 90 450 60 450 150"/></svg>
+      <div class="hub"><span>N</span></div>
+      <svg class="cn" viewBox="0 0 900 150" preserveAspectRatio="none">
+        <path class="bg" d="M450 0C450 90 150 60 150 150M450 0V150M450 0C450 90 750 60 750 150"/>
+        <path class="dr" pathLength="1" d="M450 0C450 90 150 60 150 150"/><path class="dr" pathLength="1" d="M450 0V150"/><path class="dr" pathLength="1" d="M450 0C450 90 750 60 750 150"/></svg>
+      <div class="r3">
+        <div class="out" data-r>Live TV<small>Channels &amp; categories</small></div>
+        <div class="out" data-r>Movies<small>Artwork &amp; details</small></div>
+        <div class="out" data-r>Series<small>Seasons &amp; episodes</small></div>
       </div>
     </div>
-    <div class="note rv"><strong>Player only.</strong> Nexora does not provide, host, sell or include any channels, movies or series. All content comes from the source you supply.</div>
+    <div class="note" data-r><b>Player only.</b> Nexora does not provide, host, sell or include any channels, movies or series. Everything comes from the source you supply.</div>
   </div>
 </section>
 
-<section id="features">
-  <div class="wrap">
-    <div class="center"><div class="eyebrow rv">Features</div><h2 class="rv">Everything a player should do.<br><span class="grad">Nothing it shouldn't.</span></h2></div>
-    <div class="bento">
-      <div class="bx big s4 rv"><div class="ico">▶</div><h3>Resume exactly where you stopped</h3><p>Continue Watching restores saved movie progress or the right series episode — across your whole library.</p></div>
-      <div class="bx s2 rv" style="--d:.1s"><div class="stat grad" data-count="3" data-suf=" in 1">0</div><p>Live TV, Movies and Series in one library — categories, sorting and search stay responsive on very large catalogs.</p></div>
-      <div class="bx s2 rv"><div class="ico">⌕</div><h3>Unified search</h3><p>Channels, movies and series from one search field.</p></div>
-      <div class="bx s2 rv" style="--d:.08s"><div class="ico">★</div><h3>Watchlist</h3><p>Movies, Series and Live TV in one saved collection, with filters.</p></div>
-      <div class="bx s2 rv" style="--d:.16s"><div class="ico">⇣</div><h3>Offline downloads</h3><p>Premium: encrypted storage with pause, resume and live progress.</p></div>
-      <div class="bx s3 rv"><div class="ico">🔒</div><h3>Parental controls</h3><p>Set a local PIN for restricted playback from Settings → General.</p></div>
-      <div class="bx s3 rv" style="--d:.1s"><div class="ico">◐</div><h3>Accent themes &amp; subtitles</h3><p>Pick your accent colour, tune subtitle preferences and choose streams per title.</p></div>
-    </div>
+<section class="hs" id="features">
+  <div class="ht" id="ht">
+    <div class="hi"><div class="eyebrow">Features</div><h2>Everything a player should do.<br><span class="grad">Nothing it shouldn't.</span></h2><p class="sub">Keep scrolling →</p></div>
+
+    <div class="pn b1p" data-n="01"><div><h3>Resume exactly where you stopped</h3><p>Continue Watching restores saved movie progress or the right series episode.</p></div>
+      <div class="viz"><div class="rg"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="42" pathLength="1"/><circle cx="50" cy="50" r="42" pathLength="1" id="ring"/></svg><div><b>S02·E04</b><small>23:14 left</small></div></div></div></div>
+
+    <div class="pn" data-n="02"><div><h3>One search for everything</h3><p>Channels, movies and series from a single field.</p></div>
+      <div class="viz"><div class="qs"><div class="q">⌕ <span>night</span><kbd>⌘K</kbd></div><div class="r"><i></i>Night Channel<em>Live</em></div><div class="r"><i></i>Midnight Run<em>Movie</em></div><div class="r"><i></i>Nightfall<em>Series</em></div></div></div></div>
+
+    <div class="pn" data-n="03"><div><h3>A Watchlist for it all</h3><p>Movies, Series and Live TV in one collection, filtered however you like.</p></div>
+      <div class="viz"><div class="fan" id="fan"></div></div></div>
+
+    <div class="pn" data-n="04"><div><h3>Offline, encrypted</h3><p>Premium downloads are protected at rest with AES-256-GCM and OS-backed key protection.</p></div>
+      <div class="viz"><div class="lk"><div class="k"><i></i><i></i><i></i></div><div class="row2"><span>Encrypting</span><span id="pct">0%</span></div><div class="tr"><u id="enc"></u></div></div></div></div>
+
+    <div class="pn" data-n="05"><div><h3>Parental controls</h3><p>A local PIN restricts playback. Set it in Settings → General.</p></div>
+      <div class="viz"><div><div class="pin"><i>•</i><i>•</i><i>•</i><i>•</i></div><div style="text-align:center;font-size:13px;color:var(--mut)">Enter PIN to play</div></div></div></div>
+
+    <div class="pn b1p" data-n="06"><div><h3>Make it yours</h3><p>Nexora has accent themes. Try one — this whole page changes.</p></div>
+      <div class="viz"><div class="sws" id="sws"></div></div></div>
   </div>
 </section>
 
-<section>
+<section class="pad" id="premium">
   <div class="wrap prem">
     <div>
-      <div class="eyebrow rv">Nexora Premium</div>
-      <h2 class="rv">An offline library,<br><span class="grad">built in.</span></h2>
-      <p class="sub rv">Premium unlocks app features — not content. Downloads come only from the source you connected yourself.</p>
-      <ul class="ticks rv"><li>AES-256-GCM encryption at rest</li><li>Live progress, smoothed speed and calm ETA</li><li>OS-backed key protection, profile-aware ownership</li><li>Safe deletion and clear "storage used" readout</li></ul>
-      <a class="btn rv" href="#download">See Premium</a>
+      <div class="eyebrow">Nexora Premium</div>
+      <h2 data-split style="font-size:clamp(38px,5vw,68px)">An offline library,<br><span class="grad">built right in.</span></h2>
+      <p class="sub" data-r>Premium unlocks app features — not content. Downloads come only from the source you connected yourself.</p>
+      <ul class="ticks" data-r><li>AES-256-GCM encryption at rest</li><li>Live progress, smoothed speed and a calm ETA</li><li>Kept with the right profile and source</li><li>Safe deletion and a clear “storage used” readout</li></ul>
+      <span class="mag" data-r><a class="btn" href="#download">Get Nexora</a></span>
     </div>
-    <div class="dl rv" id="dl">
-      <div class="dli"><i style="background:linear-gradient(150deg,#3e71e9,#1a2a5e)"></i><div><div class="meta"><span>Movie night</span><small>Downloading · 12.4 MB/s</small></div><div class="pb"><u data-w="78"></u></div></div></div>
-      <div class="dli"><i style="background:linear-gradient(150deg,#59c8e8,#14405a)"></i><div><div class="meta"><span>Series · S02E04</span><small>Paused</small></div><div class="pb"><u data-w="41"></u></div></div></div>
-      <div class="dli"><i style="background:linear-gradient(150deg,#4a5fb8,#1b212f)"></i><div><div class="meta"><span>Documentary</span><small>Ready offline</small></div><div class="pb"><u data-w="100"></u></div></div></div>
-      <div class="lock">🔐 <span><b>Encrypted</b> · offline storage used 4.2 GB</span></div>
+    <div class="pt" id="pt"><div id="dlWin"></div></div>
+  </div>
+</section>
+
+<section class="pad" id="download" style="padding-top:40px">
+  <div class="wrap">
+    <div class="ctr"><div class="eyebrow">Download</div><h2 data-split>Get Nexora<br><span class="grad">for desktop.</span></h2></div>
+    <div class="dlc" data-r>
+      <div><span class="tag">Free to use</span><h3>Watch it like a real streaming app.</h3><p>Current macOS builds are unsigned betas — Control-click the app and choose Open the first time.</p>
+        <span class="mag"><a class="btn" href="https://nexora-player.xyz/#download">Download for macOS ↓</a></span></div>
+      <div class="pl2">
+        <div class="pc"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.500"/><path d="M2 20h20"/></svg><div><b>macOS</b><small>Apple Silicon</small></div><span class="ok y">Available</span></div>
+        <div class="pc"><svg viewBox="0 0 24 24"><path d="M3 5.500 11 4.400v7H3zM12 4.300 21 3v8.400h-9zM3 12.600h8v7l-8-1.100zM12 12.600h9V21l-9-1.300z"/></svg><div><b>Windows 10 &amp; 11</b><small>x64</small></div><span class="ok n">Coming soon</span></div>
+      </div>
     </div>
   </div>
 </section>
 
-<section id="download" style="background:linear-gradient(transparent,rgba(18,24,36,.5),transparent)">
+<section class="pad" id="faq" style="padding-top:20px">
   <div class="wrap">
-    <div class="center"><div class="eyebrow rv">Download</div><h2 class="rv">Get Nexora<br><span class="grad">for desktop.</span></h2><p class="sub rv">Free to use. Premium unlocks offline downloads.</p></div>
-    <div class="plat">
-      <div class="pc main rv"><span class="tag">macOS · Apple Silicon</span><h3>Nexora for Mac</h3><p>Current macOS builds are unsigned betas. On first launch, Control-click the app and choose Open.</p><a class="btn" href="https://nexora-player.xyz/#download">Download for macOS ↓</a></div>
-      <div class="pc off rv" style="--d:.1s"><span class="tag">Windows 10 &amp; 11 · x64</span><h3>Windows</h3><p>A Windows build isn't published for the current release yet.</p><span class="btn ghost" aria-disabled="true">Coming soon</span></div>
-    </div>
-  </div>
-</section>
-
-<section id="faq">
-  <div class="wrap">
-    <div class="center"><div class="eyebrow rv">FAQ</div><h2 class="rv">Good to know.</h2></div>
-    <div class="faq rv">
+    <div class="ctr"><div class="eyebrow">FAQ</div><h2 data-split>Good to know.</h2></div>
+    <div class="faq" data-r>
       <details open><summary>Does Nexora include channels or movies?</summary><p>No. Nexora is a player only. It does not provide, host, sell or include any media. Everything comes from the playlist or provider you add.</p></details>
       <details><summary>Which sources can I connect?</summary><p>An M3U playlist URL, a local M3U file or pasted text, or an Xtream provider.</p></details>
       <details><summary>What does Premium add?</summary><p>Encrypted offline downloads with pause and resume, plus storage tools. It doesn't include any content or subscription.</p></details>
@@ -337,73 +351,135 @@ footer p.d{margin-top:26px;max-width:760px;font-size:12px;opacity:.8}
 </section>
 </main>
 
-<footer><div class="wrap">
-  <div class="row"><span class="disp" style="font-size:20px;color:var(--fg)">Nexora</span><span>Design concept — redesign preview</span></div>
-  <p class="d">Nexora is a player only. It does not provide, host, sell or resell channels, movies or any other media. All content comes from the provider or playlist you supply and remains the property of its respective owners.</p>
-</div></footer>
+<footer><div class="wrap"><img class="fbig" src="logo.png" alt=""><p>Nexora is a player only. It does not provide, host, sell or resell channels, movies or any other media. All content comes from the provider or playlist you supply and remains the property of its respective owners. This page is a design concept.</p></div></footer>
 
+<script src="vendor/gsap.min.js"></script>
+<script src="vendor/ScrollTrigger.min.js"></script>
+<script src="vendor/lenis.min.js"></script>
 <script>
 const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/* mockup builder */
-const hues=['#3e71e9,#14224f','#59c8e8,#10405a','#4f6fd8,#1b212f','#2f8fb8,#0e2a3a','#6a85f0,#1c2a5e','#3e71e9,#59c8e8'];
-const posters=n=>Array.from({length:n},(_,i)=>`<div class="po" style="background:linear-gradient(${150+i*17}deg,${hues[i%6]});animation-delay:${i*.04}s"></div>`).join('');
-const ic=['▤','▶','◫','⌕','★'];
-function build(el){
-  el.innerHTML=`<div class="side"><div class="dots"><b></b><b></b><b></b></div>${ic.map((x,i)=>`<div class="ic${i?'':' on'}">${x}</div>`).join('')}</div>
-  <div class="main"><div class="top"><h4>Live TV</h4><div class="pill">Search…</div></div><div class="screens">
-   <div class="scr on" data-n="live"><div class="live"><div class="player"><div class="bar"><i></i></div></div><div class="chs">
-     ${['News 24','Sports One','Cinema HD','Docs World','Kids Zone'].map((c,i)=>`<div class="ch${i==2?' hl':''}"><i></i><div>${c}<small>Now playing</small></div></div>`).join('')}</div></div></div>
-   <div class="scr" data-n="movies"><div class="grid">${posters(10)}</div></div>
-   <div class="scr" data-n="series"><div class="eps"><div class="seas"><span>Season 1</span><span class="on">Season 2</span><span>Season 3</span></div>
-     ${[1,2,3].map(n=>`<div class="ep"><i></i><div>Episode ${n}<small>42 min</small></div><b>${n==2?'Resume':'Play'}</b></div>`).join('')}</div></div>
-   <div class="scr" data-n="search"><div class="srch"><div class="q">nigh</div><div class="grp">Live TV</div><div class="ch"><i></i><div>Night Channel</div><span class="chip">Live</span></div><div class="grp">Movies</div><div class="ch"><i></i><div>Midnight Run</div><span class="chip">Movie</span></div><div class="grp">Series</div><div class="ch"><i></i><div>Nightfall</div><span class="chip">Series</span></div></div></div>
-  </div></div>`;
-}
-const titles={live:'Live TV',movies:'Movies',series:'Series',search:'Search'};
-const order=['live','movies','series','search'];
-function show(el,n){
-  $$('.scr',el).forEach(s=>s.classList.toggle('on',s.dataset.n===n));
-  $('h4',el).textContent=titles[n];
-  $$('.ic',el).forEach((x,i)=>x.classList.toggle('on',i===[0,1,2,3][order.indexOf(n)]));
-  if(n==='movies'){$$('.po',el).forEach(p=>{p.style.animation='none';p.offsetWidth;p.style.animation=''})}
-}
-$$('.app').forEach(build);
-const heroApp=$('.app[data-auto]');let hi=0;
-if(!reduce)setInterval(()=>{hi=(hi+1)%4;show(heroApp,order[hi])},3600);
-const showApp=$('#showApp');
+/* ---------- app window recreation ---------- */
+const I={home:'<path d="M3 10.500 12 3l9 7.500V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',tv:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="m8 3 4 4 4-4"/>',film:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 12h18M3 16h4M17 8h4M17 16h4"/>',mon:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.500-3.500"/>',book:'<path d="M6 3h12v18l-6-4-6 4z"/>',dl:'<path d="M12 3v12m0 0-4-4m4 4 4-4M4 20h16"/>',set:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',crown:'<path d="M3 8l4 4 5-7 5 7 4-4-2 11H5z"/>',lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',play:'<path d="M7 4v16l13-8z" fill="currentColor"/>'};
+const ico=n=>`<svg viewBox="0 0 24 24">${I[n]}</svg>`;
+const NAV=[['home','Home'],['tv','Live TV'],['film','Movies'],['mon','Series'],['search','Search'],['book','Watchlist'],['dl','Downloads'],['set','Settings']];
+const T=[['Northbound',215],['Last Signal',195],['Glass Harbor',265],['Velvet Hours',330],['Deep Current',175],['Paper Moons',28],['Afterglow',345],['Iron Meridian',225],['Static Bloom',150],['Hollow Pines',160],['Night Shift',250],['Cold Harbor',200]];
+const po=(i,x='')=>`<div class="po" style="--h:${T[i%12][1]}">${x}<span>${T[i%12][0]}</span></div>`;
+const chan=(n,i,s,p,hl)=>`<div class="ch${hl?' hl':''}" style="--h:${(i*47+200)%360}"><i>${n.slice(0,2).toUpperCase()}</i><div>${n}<small>${s}</small></div><div class="bar"><b style="width:${p}%"></b></div></div>`;
+const CH=[['Metro News','Evening Report',72],['Arena Sports','Matchday Live',45],['Cine One','Feature Presentation',20,1],['Planet Docs','Deep Blue',88],['Kids Park','Story Time',60],['Music Hub','Top 40 Countdown',33],['Retro TV','Classic Hour',51]];
+const SC={
+home:`<div class="row">Continue watching<small>Resume</small></div><div class="hc">${[0,1,2].map(i=>`<div class="lc" style="--h:${T[i*3][1]}"><small>${i==1?'S02 · E04':'Movie'}</small>${T[i*3][0]}<div class="bar" style="margin-top:.7cqw"><b style="width:${[38,62,24][i]}%"></b></div></div>`).join('')}</div><div class="row">Trending in your library<small>See all</small></div><div class="pg">${[3,4,5,6,7,8].map(i=>po(i)).join('')}</div>`,
+live:`<div class="ttl">Live TV</div><div class="cap">${CH.length*184} channels</div><div class="chips"><span class="chip on">All</span><span class="chip">News</span><span class="chip">Sports</span><span class="chip">Cinema</span><span class="chip">Kids</span></div><div class="ls"><div class="panel"><div class="ph">All Channels<small>${CH.length*184} channels</small></div>${CH.map((c,i)=>chan(c[0],i,c[1],c[2],c[3])).join('')}</div><div class="panel pv"><div class="vid"><span class="lv">LIVE</span><div class="pl">${ico('play')}</div><div class="bar"><b style="width:20%"></b></div></div><div class="pi"><b>Cine One</b><small>Feature Presentation</small></div></div></div>`,
+movies:`<div class="ttl">Movies</div><div class="cap">2,184 movies from your connected source</div><div class="chips"><span class="chip on">All</span><span class="chip">Genre ⌄</span><span class="chip">Sort by: Default ⌄</span></div><div class="pg">${[0,1,2,3,4,5,6,7,8,9,10,11].map(i=>po(i,i==2?'<u>4K</u>':'')).join('')}</div>`,
+series:`<div class="sr"><div>${po(2)}</div><div><div class="ttl">Glass Harbor</div><div class="cap">3 seasons · 28 episodes</div><div class="chips"><span class="chip">Season 1</span><span class="chip on">Season 2</span><span class="chip">Season 3</span></div>${[['Tidewater',44,0],['Low Light',51,1],['The Long Pier',47,0],['Salt',49,0]].map((e,i)=>`<div class="se" style="--h:${200+i*18}"><div class="th"></div><div>E${i+1} · ${e[0]}<small>${e[1]} min</small>${e[2]?'<div class="bar" style="margin-top:.5cqw"><b style="width:55%"></b></div>':''}</div><em>${e[2]?'Resume':'Play'}</em></div>`).join('')}</div></div>`,
+search:`<div class="sbox">night</div><div class="gl">Live TV</div><div class="rs" style="--h:200"><i></i>Night Channel<em>Live</em></div><div class="gl">Movies</div><div class="rs" style="--h:250"><i></i>Midnight Run<em>Movie</em></div><div class="rs" style="--h:330"><i></i>Night Shift<em>Movie</em></div><div class="gl">Series</div><div class="rs" style="--h:175"><i></i>Nightfall<em>Series</em></div>`,
+downloads:`<div class="ttl">Downloads</div><div class="cap">Stored offline · AES-256-GCM</div>${[['Northbound',0,78,'Downloading · 12.4 MB/s · 2 min left'],['Glass Harbor · S02E01',2,41,'Paused'],['Deep Current',4,100,'Ready offline'],['Paper Moons',5,100,'Ready offline']].map(d=>`<div class="dr1">${po(d[1])}<div><div class="m"><span>${d[0]}</span><small>${d[3]}</small></div><div class="bar"><b style="width:${d[2]}%"></b></div></div></div>`).join('')}<div class="stg">${ico('lock')}<span>Offline storage used</span><div class="bar"><b style="width:34%"></b></div><span>4.2 GB</span></div>`
+};
+function sidebar(active){return `<div class="sb"><div class="tl"><b></b><b></b><b></b></div><img class="logo" src="logo.png" alt="Nexora"><div class="nv">${NAV.map((n,i)=>`<div class="ni${i==active?' on':''}">${ico(n[0])}${n[1]}</div>`).join('')}</div><div class="pm">${ico('crown')}<br>Unlimited Entertainment<small>Premium plan active</small></div></div>`}
+function topbar(){return `<div class="tb"><div class="sp">${ico('search')}Search for movies, series, channels…<kbd>⌘K</kbd></div><div class="pb">${ico('crown')}<div>Premium<small>Plan Active</small></div></div></div>`}
+function win(active,screens,on){return `<div class="winc"><div class="win">${sidebar(active)}<div class="mn">${topbar()}<div class="screens">${screens.map(k=>`<div class="scr${k==on?' on':''}" data-k="${k}">${SC[k]}</div>`).join('')}</div></div></div></div>`}
+$('#heroWin').innerHTML=win(0,['home'],'home');
+const ORDER=['live','movies','series','search','downloads'],NAVI=[1,2,3,4,6];
+$('#sceneWin').innerHTML=win(1,ORDER,'live');
+$('#dlWin').innerHTML=win(6,['downloads'],'downloads');
 
-/* sticky step switching */
-const steps=$$('.step');
-const so=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){steps.forEach(s=>s.classList.toggle('on',s===e.target));show(showApp,e.target.dataset.s)}}),{rootMargin:'-45% 0px -45% 0px'});
-steps.forEach(s=>so.observe(s));
+/* scene switching */
+const sceneWin=$('#sceneWin .win'),stepEls=$$('.st');let cur=-1;
+function show(i){if(i===cur)return;cur=i;
+  $$('.scr',sceneWin).forEach(s=>s.classList.toggle('on',s.dataset.k===ORDER[i]));
+  $$('.ni',sceneWin).forEach((n,j)=>n.classList.toggle('on',j===NAVI[i]));
+  stepEls.forEach((s,j)=>s.classList.toggle('on',j===i));
+  $('.sp',sceneWin).classList.toggle('f',ORDER[i]==='search');}
+show(0);
 
-/* marquee */
-const words=['Live TV','Movies','Series','M3U','Xtream','Watchlist','Resume','Offline'];
+/* marquee words, fan, swatches */
+const words=['Live TV','Movies','Series','M3U','Xtream','Watchlist','Resume','Offline','Search','Premium'];
 $('#track').innerHTML=[...words,...words].map((w,i)=>`<span class="${i%2?'':'f'}">${w}</span>`).join('');
+$('#fan').innerHTML=[3,5,1,7,9].map(i=>po(i)).join('');
+const THEMES=[['#3e71e9','#59c8e8'],['#7c5cf0','#c084fc'],['#10b981','#6ee7b7'],['#f97316','#fbbf24'],['#e11d48','#fb7185']];
+$('#sws').innerHTML=THEMES.map((t,i)=>`<button class="${i?'':'on'}" style="--c1:${t[0]};--c2:${t[1]}" aria-label="Accent theme ${i+1}"></button>`).join('');
+$$('#sws button').forEach((b,i)=>b.onclick=()=>{$$('#sws button').forEach(x=>x.classList.toggle('on',x===b));
+  const r=document.documentElement.style;r.setProperty('--blue',THEMES[i][0]);r.setProperty('--cyan',THEMES[i][1]);});
 
-/* reveal + counters + bars */
-const ro=new IntersectionObserver(es=>es.forEach(e=>{if(!e.isIntersecting)return;
-  e.target.classList.add('in');ro.unobserve(e.target);
-  $$('[data-count]',e.target).concat(e.target.dataset.count?[e.target]:[]).forEach(c=>{
-    const to=+c.dataset.count,t0=performance.now();(function f(t){const p=Math.min((t-t0)/1600,1);c.textContent=Math.round(to*(1-Math.pow(1-p,3))).toLocaleString()+(p==1?c.dataset.suf||'':'');p<1&&requestAnimationFrame(f)})(t0)});
-  $$('.pb u',e.target).forEach(u=>u.style.width=u.dataset.w+'%');
-}),{threshold:.2});
-$$('.rv').forEach(el=>ro.observe(el));
+/* ---------- motion ---------- */
+gsap.registerPlugin(ScrollTrigger);
+function splitWords(el){
+  const walk=n=>{[...n.childNodes].forEach(c=>{
+    if(c.nodeType===3){const f=document.createDocumentFragment();c.textContent.split(/(\s+)/).forEach(t=>{if(!t.trim()){f.append(t);return}
+      const w=document.createElement('span');w.className='w';w.innerHTML='<i>'+t+'</i>';f.append(w)});c.replaceWith(f)}
+    else if(c.nodeType===1&&c.tagName!=='BR')walk(c)})};
+  walk(el);return $$('.w>i',el)}
+const splits=$$('[data-split]').map(el=>({el,w:splitWords(el)}));
 
-/* progress bar, glow, tilt, bento spotlight */
-const bar=$('#bar');
-addEventListener('scroll',()=>{bar.style.width=(scrollY/(document.body.scrollHeight-innerHeight)*100)+'%'},{passive:true});
-const glow=$('#glow');
-addEventListener('pointermove',e=>{glow.style.transform=`translate(${e.clientX}px,${e.clientY}px) translate(-50%,-50%)`});
-const tilt=$('#tilt');
-if(!reduce){
-  tilt.parentElement.addEventListener('pointermove',e=>{const r=tilt.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;
-    tilt.style.transform=`rotateY(${x*8}deg) rotateX(${-y*6}deg)`});
-  tilt.parentElement.addEventListener('pointerleave',()=>tilt.style.transform='');
+if(reduce){
+  $$('.dr').forEach(p=>p.style.strokeDasharray='1');$('#ring').style.strokeDashoffset='.35';$('#enc').style.width='100%';$('#pct').textContent='100%';
+  stepEls.forEach((s,i)=>s.onclick=()=>show(i));
+  $$('#fan .po').forEach((f,i)=>f.style.transform=`rotate(${(i-2)*13}deg)`);
+}else{
+  /* smooth scroll */
+  const lenis=new Lenis({lerp:.09});lenis.on('scroll',ScrollTrigger.update);
+  gsap.ticker.add(t=>lenis.raf(t*1000));gsap.ticker.lagSmoothing(0);
+  $$('a[href^="#"]').forEach(a=>a.addEventListener('click',e=>{const t=$(a.getAttribute('href'));if(t){e.preventDefault();lenis.scrollTo(t,{offset:a.getAttribute('href')==='#top'?0:-10})}}));
+  let lastY=0;lenis.on('scroll',({scroll})=>{$('#nav').classList.toggle('hide',scroll>lastY&&scroll>200);lastY=scroll;
+    $('#bar').style.transform=`scaleX(${scroll/Math.max(1,document.documentElement.scrollHeight-innerHeight)})`});
+
+  /* hero intro + scrubbed 3D window */
+  const heroW=$$('.w>i',$('.hero'));gsap.set(heroW,{yPercent:115});
+  const tl=gsap.timeline({defaults:{ease:'power4.out'}});
+  tl.to(heroW,{yPercent:0,duration:1.4,stagger:.06},.1).from($$('[data-h]'),{y:30,opacity:0,duration:1,stagger:.1},.5).from('.stage',{y:90,opacity:0,duration:1.4},.7);
+  gsap.fromTo('#tilt',{rotateX:26,scale:.84,y:60},{rotateX:0,scale:1,y:0,ease:'none',scrollTrigger:{trigger:'#stage',start:'top 80%',end:'top 8%',scrub:.6}});
+  $$('.fl').forEach(f=>gsap.to(f,{y:+f.dataset.sp,ease:'none',scrollTrigger:{trigger:'#stage',start:'top bottom',end:'bottom top',scrub:true}}));
+  gsap.to('.b1',{y:200,ease:'none',scrollTrigger:{trigger:'.hero',start:'top top',end:'bottom top',scrub:true}});
+
+  /* marquee tied to scroll velocity */
+  const mq=gsap.to('#track',{xPercent:-50,repeat:-1,duration:36,ease:'none'});
+  ScrollTrigger.create({onUpdate:s=>{const v=s.getVelocity();gsap.to(mq,{timeScale:(v<0?-1:1)*(1+Math.min(Math.abs(v)/250,7)),duration:.2,overwrite:true});gsap.to(mq,{timeScale:v<0?-1:1,delay:.2,duration:1.2,overwrite:false})}});
+
+  /* text reveals (non-hero) */
+  splits.filter(s=>!s.el.closest('.hero')).forEach(({el,w})=>{gsap.set(w,{yPercent:115});ScrollTrigger.create({trigger:el,start:'top 88%',once:true,onEnter:()=>gsap.to(w,{yPercent:0,duration:1.1,stagger:.05,ease:'power4.out'})})});
+  gsap.utils.toArray('[data-r]').forEach(el=>gsap.from(el,{y:50,opacity:0,duration:1.1,ease:'power3.out',scrollTrigger:{trigger:el,start:'top 92%',once:true}}));
+
+  /* pinned app walkthrough */
+  const st=ScrollTrigger.create({trigger:'#app',start:'top top',end:'+=420%',pin:true,onUpdate:s=>show(Math.min(4,Math.floor(s.progress*5)))});
+  gsap.fromTo('#sceneWin .win',{rotateY:-9,rotateX:4},{rotateY:9,rotateX:-3,ease:'none',scrollTrigger:{trigger:'#app',start:'top top',end:'+=420%',scrub:1}});
+  stepEls.forEach((s,i)=>s.onclick=()=>lenis.scrollTo(st.start+(i+.5)/5*(st.end-st.start)));
+
+  /* source diagram draws as you scroll */
+  $$('#dia .dr').forEach(p=>{p.style.strokeDasharray='1';p.style.strokeDashoffset='1'});
+  const cns=$$('#dia .cn');
+  gsap.timeline({scrollTrigger:{trigger:'#dia',start:'top 70%',end:'bottom 70%',scrub:.8}})
+    .to(cns[0].querySelectorAll('.dr'),{strokeDashoffset:0,stagger:.1,duration:1})
+    .fromTo('.hub',{scale:.6,opacity:.4},{scale:1,opacity:1,duration:.6},'<.4')
+    .to(cns[1].querySelectorAll('.dr'),{strokeDashoffset:0,stagger:.1,duration:1});
+
+  /* horizontal feature gallery (desktop) */
+  const mm=gsap.matchMedia();
+  mm.add('(min-width:901px)',()=>{
+    const ht=$('#ht'),dist=()=>ht.scrollWidth-innerWidth;
+    const h=gsap.to(ht,{x:()=>-dist(),ease:'none',scrollTrigger:{trigger:'#features',start:'top top',end:()=>'+='+dist(),pin:true,scrub:1,invalidateOnRefresh:true}});
+    const panels=$$('.pn');
+    panels.forEach(p=>gsap.from(p,{rotateY:14,y:40,opacity:.35,scale:.94,ease:'none',scrollTrigger:{trigger:p,containerAnimation:h,start:'left 98%',end:'left 55%',scrub:true}}));
+    gsap.to('#ring',{strokeDashoffset:.35,ease:'none',scrollTrigger:{trigger:panels[0],containerAnimation:h,start:'left 80%',end:'left 30%',scrub:true}});
+    const pc={v:0};gsap.to(pc,{v:100,ease:'none',onUpdate:()=>{$('#enc').style.width=pc.v+'%';$('#pct').textContent=Math.round(pc.v)+'%'},scrollTrigger:{trigger:panels[3],containerAnimation:h,start:'left 80%',end:'left 30%',scrub:true}});
+    $$('#fan .po').forEach((f,i)=>gsap.fromTo(f,{rotate:0},{rotate:(i-2)*13,ease:'none',scrollTrigger:{trigger:panels[2],containerAnimation:h,start:'left 85%',end:'left 35%',scrub:true}}));
+  });
+  mm.add('(max-width:900px)',()=>{
+    gsap.to('#ring',{strokeDashoffset:.35,duration:1.6,scrollTrigger:{trigger:'#ring',start:'top 85%',once:true}});
+    const pc={v:0};gsap.to(pc,{v:100,duration:2,onUpdate:()=>{$('#enc').style.width=pc.v+'%';$('#pct').textContent=Math.round(pc.v)+'%'},scrollTrigger:{trigger:'#enc',start:'top 85%',once:true}});
+    $$('#fan .po').forEach((f,i)=>gsap.to(f,{rotate:(i-2)*13,duration:1,scrollTrigger:{trigger:'#fan',start:'top 85%',once:true}}));
+  });
+
+  /* premium window parallax + bars */
+  gsap.fromTo('#pt .winc',{rotateY:-14,rotateX:6},{rotateY:0,rotateX:0,ease:'none',scrollTrigger:{trigger:'#pt',start:'top 90%',end:'center 50%',scrub:true}});
+  $$('#dlWin .bar b').forEach(b=>{const w=b.style.width;gsap.fromTo(b,{width:'0%'},{width:w,duration:2,ease:'power3.out',scrollTrigger:{trigger:'#pt',start:'top 70%',once:true}})});
+
+  /* magnetic buttons + cursor glow */
+  $$('.mag').forEach(m=>{const b=m.firstElementChild;m.addEventListener('pointermove',e=>{const r=m.getBoundingClientRect();gsap.to(b,{x:(e.clientX-r.left-r.width/2)*.25,y:(e.clientY-r.top-r.height/2)*.35,duration:.4,ease:'power3.out'})});m.addEventListener('pointerleave',()=>gsap.to(b,{x:0,y:0,duration:.8,ease:'elastic.out(1,.4)'}))});
+  const gx=gsap.quickTo('#glow','x',{duration:.6}),gy=gsap.quickTo('#glow','y',{duration:.6});
+  addEventListener('pointermove',e=>{gx(e.clientX);gy(e.clientY)});
+  addEventListener('load',()=>ScrollTrigger.refresh());
 }
-$$('.bx').forEach(b=>b.addEventListener('pointermove',e=>{const r=b.getBoundingClientRect();b.style.setProperty('--mx',e.clientX-r.left+'px');b.style.setProperty('--my',e.clientY-r.top+'px')}));
 </script>
 </body>
 </html>
