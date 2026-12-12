@@ -9,6 +9,10 @@
 @font-face{font-family:"Source Serif 4";src:url(assets/fonts/source-serif-4-latin-400-italic.woff2) format("woff2");font-weight:400;font-style:italic;font-display:swap}
 @font-face{font-family:"Inter";src:url(assets/fonts/inter-latin-400-normal.woff2) format("woff2");font-weight:400;font-display:swap}
 @font-face{font-family:"Inter";src:url(assets/fonts/inter-latin-500-normal.woff2) format("woff2");font-weight:500;font-display:swap}
+@font-face{font-family:"Source Serif 4";src:url(assets/fonts/source-serif-4-greek-400-normal.woff2) format("woff2");font-weight:400;font-style:normal;font-display:swap;unicode-range:U+0370-03FF,U+1F00-1FFF}
+@font-face{font-family:"Source Serif 4";src:url(assets/fonts/source-serif-4-greek-400-italic.woff2) format("woff2");font-weight:400;font-style:italic;font-display:swap;unicode-range:U+0370-03FF,U+1F00-1FFF}
+@font-face{font-family:"Inter";src:url(assets/fonts/inter-greek-400-normal.woff2) format("woff2");font-weight:400;font-display:swap;unicode-range:U+0370-03FF,U+1F00-1FFF}
+@font-face{font-family:"Inter";src:url(assets/fonts/inter-greek-500-normal.woff2) format("woff2");font-weight:500;font-display:swap;unicode-range:U+0370-03FF,U+1F00-1FFF}
 :root{--ink:#17143F;--text:#2b2a45;--mut:#6a6980;--gold:#BD995C;--rule:#d9d7e0;--f:"Source Serif 4",Georgia,serif;--s:Inter,"Helvetica Neue",Arial,sans-serif}
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:#fff;color:var(--text);font:400 19px/1.7 var(--f);-webkit-font-smoothing:antialiased}
@@ -22,9 +26,10 @@ header .logo{grid-column:1/5}header .logo img{height:30px;width:auto}
 header nav{grid-column:5/13;display:flex;justify-content:flex-end;gap:34px;font:14px var(--s)}
 header nav a{text-decoration:none;color:var(--text);padding:4px 0;border-bottom:1px solid transparent}
 header nav a:hover{border-color:var(--gold)}
-header nav .l{color:var(--mut)}
+header nav .l{color:var(--mut);font-size:14px}header nav .l button{border:0;background:none;font:inherit;color:inherit;cursor:pointer;padding:4px 2px;border-bottom:1px solid transparent}header nav .l button.on{color:var(--ink);border-color:var(--gold)}
 .hero{padding:70px 0 0}
 .hero h1{grid-column:1/9;font-size:clamp(36px,5.2vw,74px);letter-spacing:-.015em}
+html[lang=el] .hero h1{font-size:clamp(32px,4.4vw,62px)}
 .hero .in{grid-column:9/13;align-self:end;font-size:17px;color:var(--mut)}
 .hero .in a{display:inline-block;margin-top:14px;color:var(--ink);font:15px var(--s);border-bottom:1px solid var(--gold);text-decoration:none;padding-bottom:2px}
 .photo{margin-top:56px;grid-column:1/13}
@@ -60,44 +65,44 @@ footer a{color:#fff}
 @media(max-width:860px){body{font-size:18px}.g{padding:0 20px;column-gap:0}header .logo{grid-column:1/8}header .logo img{height:24px}header nav{display:none}.hero{padding-top:36px}.hero h1,.hero .in,.h2,.body,.list,.note,.corp .ph,.corp .tx,.ins,footer h2,footer .c,footer .c2{grid-column:1/13}.hero .in{margin-top:22px}.h2{margin-bottom:22px}.corp .tx{margin-top:26px}.ins a{grid-template-columns:1fr;gap:4px}footer .c,footer .c2{margin-top:22px}}
 </style></head><body>
 <header class="bar" id="bar"><div class="g"><a class="logo" href="#"><img src="assets/logo.svg" alt="Christos Patsalides LLC — Advocates &amp; Legal Consultants"></a>
-<nav><a href="#firm">The firm</a><a href="#practice">Practice</a><a href="#insights">Insights</a><a href="#contact">Contact</a><span class="l">EN / GR</span></nav></div></header>
+<nav><a href="#firm" data-gr="Η Εταιρεία μας">The firm</a><a href="#practice" data-gr="Τομείς Δικαίου">Practice</a><a href="#insights" data-gr="Νέα &amp; Δημοσιεύσεις">Insights</a><a href="#contact" data-gr="Επικοινωνία">Contact</a><span class="l"><button data-l="en" class="on">EN</button> / <button data-l="gr">GR</button></span></nav></div></header>
 
 <div class="hero"><div class="g">
-<h1 id="h1">Advising and protecting our clients’ interests since 1996.</h1>
-<div class="in"><p>Our lawyers and management consultants apply an interdisciplinary approach to problem solving, whether dealing with personal or corporate issues.</p><a href="#contact">Speak to the firm</a></div>
-<figure class="photo"><div class="f" id="pf"><img src="assets/reception.jpg" alt="Reception"></div><figcaption>Reception, Evagoras Building, Nicosia.</figcaption></figure>
+<h1 id="h1" data-gr="Συμβουλεύουμε και προστατεύουμε επιμελώς τα συμφέροντα των πελατών μας από το 1996.">Advising and protecting our clients’ interests since 1996.</h1>
+<div class="in"><p data-gr="Οι δικηγόροι και οι σύμβουλοι του εταιρικού μας τμήματος θα σας βοηθήσουν με όλες τις πτυχές της επιχείρησής σας, συμπεριλαμβανομένης της σύστασης, της διακυβέρνησης και της λειτουργίας της.">Our lawyers and management consultants apply an interdisciplinary approach to problem solving, whether dealing with personal or corporate issues.</p><a href="#contact" data-gr="Επικοινωνήστε μαζί μας">Speak to the firm</a></div>
+<figure class="photo"><div class="f" id="pf"><img src="assets/reception.jpg" alt="Reception"></div><figcaption data-gr="Υποδοχή, Κτήριο Ευαγόρας, Λευκωσία.">Reception, Evagoras Building, Nicosia.</figcaption></figure>
 </div></div>
 
-<section id="firm"><div class="g"><h2 class="h2 rv">The firm</h2>
-<div class="body rv"><p>The firm was founded in 1996 by Christos Patsalides under the name Christos Patsalides &amp; Associates. It is located in the heart of Nicosia, very close to the Courts and the business centre.</p>
-<p><b>Our presence.</b> Our lawyers and management consultants help you with all the aspects of your corporation, including formation, governance and operation.</p>
-<p><b>Recognised excellence.</b> It stands on our morals, principles and professionalism, and on our ability to adapt to our clients’ needs.</p>
-<p><b>Philosophy.</b> We have been advising and protecting our clients’ interests diligently since 1996. Our reputation for effective representation through innovative and practical solutions has made us a preferred partner for clients dealing with complex regulation or disputes, or considering financial solutions in new markets.</p>
-<a class="link" href="https://www.patsalides.com.cy/about-us/">About the firm</a></div></div></section>
+<section id="firm"><div class="g"><h2 class="h2 rv" data-gr="Η Εταιρεία μας">The firm</h2>
+<div class="body rv"><p data-gr="Η Εταιρία ιδρύθηκε το 1996 από τον Χρίστο Πατσαλίδη με την επωνυμία Χρίστος Πατσαλίδης &amp; Συνεργάτες. Σήμερα, στεγάζεται στην καρδιά της Λευκωσίας πολύ κοντά στα δικαστήρια και το επιχειρηματικό κέντρο της πόλεως.">The firm was founded in 1996 by Christos Patsalides under the name Christos Patsalides &amp; Associates. It is located in the heart of Nicosia, very close to the Courts and the business centre.</p>
+<p data-gr="&lt;b&gt;Η Παρουσία μας.&lt;/b&gt; Οι δικηγόροι και οι σύμβουλοι του εταιρικού μας τμήματος θα σας βοηθήσουν με όλες τις πτυχές της επιχείρησής σας, συμπεριλαμβανομένης της σύστασης, της διακυβέρνησης και της λειτουργίας της."><b>Our presence.</b> Our lawyers and management consultants help you with all the aspects of your corporation, including formation, governance and operation.</p>
+<p data-gr="&lt;b&gt;Η αναγνωρισμένη αξία μας.&lt;/b&gt; Η καλή μας φήμη στηρίζεται στο ήθος, στις αρχές, στον επαγγελματισμό και στην ικανότητα μας να προσαρμοζόμαστε στις ανάγκες των πελατών μας."><b>Recognised excellence.</b> It stands on our morals, principles and professionalism, and on our ability to adapt to our clients’ needs.</p>
+<p data-gr="&lt;b&gt;Η Φιλοσοφία μας.&lt;/b&gt; Συμβουλεύουμε και προστατεύουμε επιμελώς τα συμφέροντα των πελατών μας από το 1996. Η καλή φήμη της Εταιρείας μας ως παροχέας αποτελεσματικής εκπροσώπησης και εξυπηρέτησης την έχει καθιερώσει ως τον πλέον αξιόπιστο συνεργάτη."><b>Philosophy.</b> We have been advising and protecting our clients’ interests diligently since 1996. Our reputation for effective representation through innovative and practical solutions has made us a preferred partner for clients dealing with complex regulation or disputes, or considering financial solutions in new markets.</p>
+<a class="link" href="https://www.patsalides.com.cy/about-us/" data-gr="Περισσότερα">About the firm</a></div></div></section>
 <div class="g"><hr style="grid-column:1/13"></div>
 
-<section id="practice"><div class="g"><h2 class="h2 rv">Areas of practice</h2>
-<div class="list rv"><div>Litigation</div><div>Insurance</div><div>Real Estate</div><div>Mass Media &amp; Entertainment</div><div>Family Law</div></div>
-<p class="note rv">The firm’s complete list is on its <a href="https://www.patsalides.com.cy/areas-of-practice/">Areas of Practice</a> page.</p></div></section>
+<section id="practice"><div class="g"><h2 class="h2 rv" data-gr="Τομείς Δικαίου">Areas of practice</h2>
+<div class="list rv"><div>Litigation</div><div>Insurance</div><div>Real Estate</div><div>Mass Media &amp; Entertainment</div><div data-gr="Οικογενειακό Δίκαιο">Family Law</div></div>
+<p class="note rv" data-gr="Ο πλήρης κατάλογος βρίσκεται στη σελίδα &lt;a href=&quot;https://www.patsalides.com.cy/areas-of-practice/&quot;&gt;Τομείς Δικαίου&lt;/a&gt; της εταιρείας.">The firm’s complete list is on its <a href="https://www.patsalides.com.cy/areas-of-practice/">Areas of Practice</a> page.</p></div></section>
 
-<section style="padding-top:0"><div class="g corp"><figure class="ph rv"><img src="assets/boardroom.jpg" alt="Boardroom" style="height:clamp(220px,32vw,420px);object-fit:cover"><figcaption>The boardroom.</figcaption></figure>
-<div class="tx rv"><h2>Corporate services</h2><p style="font-size:17px;color:var(--mut)">Christos Patsalides Corporate Management Ltd provides corporate management services alongside the firm’s legal practice.</p><a class="link" href="https://www.patsalides.com.cy/christos-patsalides-corporate-management-ltd/">Corporate management</a></div></div></section>
+<section style="padding-top:0"><div class="g corp"><figure class="ph rv"><img src="assets/boardroom.jpg" alt="Boardroom" style="height:clamp(220px,32vw,420px);object-fit:cover"><figcaption data-gr="Η αίθουσα συνεδριάσεων.">The boardroom.</figcaption></figure>
+<div class="tx rv"><h2 data-gr="Εταιρικές Υπηρεσίες">Corporate services</h2><p style="font-size:17px;color:var(--mut)" data-gr="Η Christos Patsalides Corporate Management Ltd παρέχει υπηρεσίες εταιρικής διαχείρισης παράλληλα με τη νομική πρακτική της εταιρείας.">Christos Patsalides Corporate Management Ltd provides corporate management services alongside the firm’s legal practice.</p><a class="link" href="https://www.patsalides.com.cy/christos-patsalides-corporate-management-ltd/" data-gr="Εταιρική διαχείριση">Corporate management</a></div></div></section>
 <div class="g"><hr style="grid-column:1/13"></div>
 
-<section id="insights"><div class="g"><h2 class="h2 rv">Recent writing</h2>
+<section id="insights"><div class="g"><h2 class="h2 rv" data-gr="Νέα &amp; Δημοσιεύσεις">Recent writing</h2>
 <div class="ins rv">
-<a href="https://www.patsalides.com.cy/representative-actions-in-cyprus-bridging-the-gap-between-regulatory-enforcement-and-consumer-compensation/"><time>30 Sep 2026</time><h3>Representative Actions in Cyprus: Bridging the Gap Between Regulatory Enforcement and Consumer Compensation</h3></a>
-<a href="https://www.patsalides.com.cy/directive-eu-2024-2853-the-new-liability-framework-for-defective-products-in-the-digital-age/"><time>24 Jun 2026</time><h3>Directive (EU) 2024/2853: Product Liability in the Digital Age</h3></a>
-<a href="https://www.patsalides.com.cy/how-are-ex-gratia-payments-on-termination-of-employment-now-taxed/"><time>17 Jun 2026</time><h3>How Are Ex Gratia Payments on Termination of Employment Now Taxed?</h3></a></div>
-<p class="note rv"><a href="https://www.patsalides.com.cy/news/">All news and publications</a></p></div></section>
+<a href="https://www.patsalides.com.cy/representative-actions-in-cyprus-bridging-the-gap-between-regulatory-enforcement-and-consumer-compensation/"><time data-gr="30 Σεπ 2026">30 Sep 2026</time><h3 data-gr="Αντιπροσωπευτικές Αγωγές στην Κύπρο: Από την Επιβολή Κυρώσεων στην Αποζημίωση των Καταναλωτών">Representative Actions in Cyprus: Bridging the Gap Between Regulatory Enforcement and Consumer Compensation</h3></a>
+<a href="https://www.patsalides.com.cy/directive-eu-2024-2853-the-new-liability-framework-for-defective-products-in-the-digital-age/"><time data-gr="24 Ιουν 2026">24 Jun 2026</time><h3 data-gr="Οδηγία (ΕΕ) 2024/2853: Η ευθύνη για ελαττωματικά προϊόντα στην ψηφιακή εποχή">Directive (EU) 2024/2853: Product Liability in the Digital Age</h3></a>
+<a href="https://www.patsalides.com.cy/how-are-ex-gratia-payments-on-termination-of-employment-now-taxed/"><time data-gr="17 Ιουν 2026">17 Jun 2026</time><h3 data-gr="Πώς Φορολογούνται Πλέον οι Χαριστικές Πληρωμές κατά τον Τερματισμό Εργοδότησης;">How Are Ex Gratia Payments on Termination of Employment Now Taxed?</h3></a></div>
+<p class="note rv"><a href="https://www.patsalides.com.cy/news/" data-gr="Όλα τα νέα και οι δημοσιεύσεις">All news and publications</a></p></div></section>
 <div class="g"><hr style="grid-column:1/13"></div>
 
-<section><div class="g"><h2 class="h2 rv">Careers</h2><div class="body rv"><p>We are committed to building a diverse working environment based on high moral values, knowledge and expertise. We are looking for talented people who share our values and want to build long and fruitful careers with us.</p><a class="link" href="https://www.patsalides.com.cy/careers/">Careers at the firm</a></div></div></section>
+<section><div class="g"><h2 class="h2 rv" data-gr="Καριέρα">Careers</h2><div class="body rv"><p data-gr="Για την καλύτερη εξυπηρέτηση των πελατών μας, δεσμευόμαστε σε ένα εργασιακό περιβάλλον βασισμένο σε γνώση, τεχνογνωσία και υψηλές ηθικές αξίες, όπως σεβασμός στη διαφορετικότητα, τη διαφάνεια και την υπευθυνότητα. Αναζητούμε ταλαντούχο προσωπικό που πιστεύει στις αξίες μας και θέλει να χτίσει μακροχρόνια και γόνιμη καριέρα.">We are committed to building a diverse working environment based on high moral values, knowledge and expertise. We are looking for talented people who share our values and want to build long and fruitful careers with us.</p><a class="link" href="https://www.patsalides.com.cy/careers/" data-gr="Κάντε αίτηση">Careers at the firm</a></div></div></section>
 
-<footer id="contact"><div class="g"><h2>Contact</h2>
-<div class="c"><small>Office</small>31 Evagoras Avenue<br>Evagoras Building, 4th Floor<br>1066 Nicosia, Cyprus<br><br><small>Post</small>P.O. Box 25617<br>1311 Nicosia, Cyprus</div>
-<div class="c2"><small>Telephone</small>+357 22 677 677<br>+357 22 674 422<br><br><small>Email</small><a href="mailto:info@patsalides.com.cy">info@patsalides.com.cy</a></div>
-<div class="legal"><span>© Christos Patsalides LLC. A concept redesign of the firm’s public website, not an official page.</span><a href="https://www.patsalides.com.cy/">patsalides.com.cy</a></div></div></footer>
+<footer id="contact"><div class="g"><h2 data-gr="Επικοινωνία">Contact</h2>
+<div class="c" data-gr="&lt;small&gt;Γραφεία&lt;/small&gt;Λεωφόρος Ευαγόρα 31&lt;br&gt;Κτήριο Ευαγόρας, 4ος Όροφος&lt;br&gt;1066 Λευκωσία, Κύπρος&lt;br&gt;&lt;br&gt;&lt;small&gt;Ταχυδρομική διεύθυνση&lt;/small&gt;Τ.Κ. 25617&lt;br&gt;1311 Λευκωσία, Κύπρος"><small>Office</small>31 Evagoras Avenue<br>Evagoras Building, 4th Floor<br>1066 Nicosia, Cyprus<br><br><small>Post</small>P.O. Box 25617<br>1311 Nicosia, Cyprus</div>
+<div class="c2" data-gr="&lt;small&gt;Τηλέφωνο&lt;/small&gt;+357 22 677 677&lt;br&gt;+357 22 674 422&lt;br&gt;&lt;br&gt;&lt;small&gt;Email&lt;/small&gt;&lt;a href=&quot;mailto:info@patsalides.com.cy&quot;&gt;info@patsalides.com.cy&lt;/a&gt;"><small>Telephone</small>+357 22 677 677<br>+357 22 674 422<br><br><small>Email</small><a href="mailto:info@patsalides.com.cy">info@patsalides.com.cy</a></div>
+<div class="legal"><span data-gr="© Christos Patsalides LLC. Πρόταση επανασχεδιασμού του δημόσιου ιστότοπου της εταιρείας, όχι επίσημη σελίδα.">© Christos Patsalides LLC. A concept redesign of the firm’s public website, not an official page.</span><a href="https://www.patsalides.com.cy/">patsalides.com.cy</a></div></div></footer>
 <script src="vendor/gsap.min.js"></script><script src="vendor/ScrollTrigger.min.js"></script>
 <script>
 gsap.registerPlugin(ScrollTrigger);
@@ -105,4 +110,26 @@ const bar=document.getElementById('bar');addEventListener('scroll',()=>bar.class
 gsap.from('#h1,.hero .in',{y:14,opacity:0,duration:1,ease:'power2.out',stagger:.12});
 gsap.from('#pf',{clipPath:'inset(0 0 100% 0)',duration:1.2,ease:'power3.inOut',delay:.3});
 ScrollTrigger.batch('.rv',{start:'top 92%',once:true,onEnter:b=>gsap.to(b,{opacity:1,y:0,duration:.9,ease:'power2.out',stagger:.08})});
+
+// EN / GR
+(function(){
+ const els=[...document.querySelectorAll('[data-gr]')];
+ els.forEach(e=>e.dataset.en=e.innerHTML);
+ const btns=[...document.querySelectorAll('.l button')];
+ function setLang(l){
+  document.documentElement.lang=l==='gr'?'el':'en';
+  els.forEach(e=>{e.innerHTML=l==='gr'?e.dataset.gr:e.dataset.en});
+  document.querySelectorAll('a[href^="https://www.patsalides.com.cy/"]').forEach(a=>{
+   const u=a.getAttribute('href');
+   if(l==='gr'&&!u.includes('/gr/')&&u!=='https://www.patsalides.com.cy/')a.setAttribute('href',u.replace('patsalides.com.cy/','patsalides.com.cy/gr/'));
+   if(l==='en')a.setAttribute('href',u.replace('patsalides.com.cy/gr/','patsalides.com.cy/'));});
+  document.title=l==='gr'?'Christos Patsalides LLC — Πρόταση επανασχεδιασμού':'Christos Patsalides LLC — Concept redesign';
+  btns.forEach(b=>b.classList.toggle('on',b.dataset.l===l));
+  try{localStorage.setItem('lang',l)}catch(e){}
+  ScrollTrigger.refresh();
+ }
+ btns.forEach(b=>b.addEventListener('click',()=>setLang(b.dataset.l)));
+ let l=new URLSearchParams(location.search).get('lang');try{l=l||localStorage.getItem('lang')}catch(e){}
+ if(l==='gr')setLang('gr');
+})();
 </script></body></html>
