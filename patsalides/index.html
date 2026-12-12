@@ -1,19 +1,24 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="en" data-theme="classic"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Christos Patsalides LLC — Concept redesign</title>
 <meta name="description" content="Concept redesign for Christos Patsalides LLC, Nicosia. Advising and protecting clients since 1996.">
 <meta name="claude:search" content="Editorial concept website for Christos Patsalides LLC, a Nicosia law firm">
 <style>
-:root{--ivory:#F7F3EA;--paper:#fff;--navy:#17143F;--ink:#2a2850;--mut:#6b6a85;--gold:#BD995C;--line:rgba(23,20,63,.16)}
+
+:root{--ivory:#F7F3EA;--paper:#fff;--navy:#17143F;--ink:#2a2850;--mut:#6b6a85;--gold:#BD995C;--line:rgba(23,20,63,.16);--navbg:rgba(247,243,234,.92);--dbg:#17143F;--dfg:#F7F3EA;--hf:"Cormorant Garamond",Georgia,"Times New Roman",serif;--hw:500;--r:0px;--ls:-.01em}
+html[data-theme=corporate]{--ivory:#F4F6FA;--paper:#fff;--navy:#0F2A5C;--ink:#2B3B58;--mut:#5E6C85;--gold:#1D6FDC;--line:rgba(15,42,92,.14);--navbg:rgba(255,255,255,.94);--dbg:#0B1E45;--dfg:#fff;--hf:"Helvetica Neue",Inter,Arial,sans-serif;--hw:700;--r:6px;--ls:-.03em}
+html[data-theme=heritage]{--ivory:#0E0D2A;--paper:#171546;--navy:#F2E7CC;--ink:#CFCBE2;--mut:#9996B8;--gold:#CEA749;--line:rgba(206,167,73,.25);--navbg:rgba(14,13,42,.92);--dbg:#08071d;--dfg:#F2E7CC;--hf:Georgia,"Times New Roman",serif;--hw:400;--r:0px;--ls:0}
+html[data-theme=stone]{--ivory:#ECE8E1;--paper:#F8F6F2;--navy:#1F2A24;--ink:#3A4640;--mut:#6F7871;--gold:#2F5A47;--line:rgba(31,42,36,.18);--navbg:rgba(236,232,225,.94);--dbg:#1F2A24;--dfg:#ECE8E1;--hf:"Iowan Old Style",Palatino,"Palatino Linotype",Georgia,serif;--hw:500;--r:2px;--ls:-.02em}
+
 *{box-sizing:border-box;margin:0;padding:0}
 html.lenis{height:auto}.lenis.lenis-smooth{scroll-behavior:auto!important}
-body{background:var(--ivory);color:var(--ink);font:400 17px/1.7 "Helvetica Neue",Inter,Arial,sans-serif;overflow-x:hidden;-webkit-font-smoothing:antialiased}
-h1,h2,h3,.serif{font-family:"Cormorant Garamond",Georgia,"Times New Roman",serif;font-weight:500;color:var(--navy);letter-spacing:-.01em;line-height:1.04}
+body{transition:background .5s,color .5s;background:var(--ivory);color:var(--ink);font:400 17px/1.7 "Helvetica Neue",Inter,Arial,sans-serif;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+h1,h2,h3,.serif{font-family:var(--hf);font-weight:var(--hw);color:var(--navy);letter-spacing:var(--ls);line-height:1.04}
 a{color:inherit;text-decoration:none}img{display:block;max-width:100%}
 .wrap{max-width:1280px;margin:0 auto;padding:0 clamp(22px,5vw,64px)}
 .eyebrow{font:600 11.5px/1 "Helvetica Neue",Arial,sans-serif;letter-spacing:.26em;text-transform:uppercase;color:var(--gold)}
-nav{position:fixed;top:0;left:0;right:0;z-index:50;background:rgba(247,243,234,.92);backdrop-filter:blur(10px);border-bottom:1px solid transparent;transition:border-color .4s}
+nav{position:fixed;top:0;left:0;right:0;z-index:50;background:var(--navbg);backdrop-filter:blur(10px);border-bottom:1px solid transparent;transition:border-color .4s}
 nav.s{border-color:var(--line)}
 nav .wrap{display:flex;align-items:center;justify-content:space-between;height:76px}
 nav img{height:30px}
@@ -21,10 +26,10 @@ nav ul{display:flex;gap:36px;list-style:none;font-size:12.5px;letter-spacing:.14
 nav ul a{position:relative;padding:6px 0}
 nav ul a::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;background:var(--gold);transform:scaleX(0);transform-origin:left;transition:transform .4s}
 nav ul a:hover::after{transform:scaleX(1)}
-.btn{display:inline-flex;align-items:center;gap:12px;padding:15px 30px;border:1px solid var(--navy);color:var(--navy);font-size:12px;letter-spacing:.18em;text-transform:uppercase;transition:.35s}
+.btn{border-radius:var(--r);display:inline-flex;align-items:center;gap:12px;padding:15px 30px;border:1px solid var(--navy);color:var(--navy);font-size:12px;letter-spacing:.18em;text-transform:uppercase;transition:.35s}
 .btn:hover{background:var(--navy);color:var(--ivory)}
 .btn.fill{background:var(--navy);color:var(--ivory)}.btn.fill:hover{background:var(--gold);border-color:var(--gold);color:var(--navy)}
-.btn.inv{border-color:rgba(247,243,234,.5);color:var(--ivory)}.btn.inv:hover{background:var(--ivory);color:var(--navy)}
+.btn.inv{border-color:color-mix(in srgb,var(--dfg) 50%,transparent);color:var(--dfg)}.btn.inv:hover{background:var(--dfg);color:var(--dbg)}
 .hero{padding:170px 0 70px}
 .hero .top{display:grid;grid-template-columns:1.5fr 1fr;gap:clamp(30px,6vw,100px);align-items:end}
 .hero h1{font-size:clamp(46px,7vw,108px);margin-top:26px}
@@ -35,10 +40,10 @@ nav ul a:hover::after{transform:scaleX(1)}
 .band img{object-position:50% 40%;position:absolute;left:0;width:100%;height:125%;object-fit:cover;top:-12%}
 .facts{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--line)}
 .facts div{padding:30px 0;border-right:1px solid var(--line);padding-left:clamp(14px,3vw,40px)}.facts div:first-child{padding-left:0}.facts div:last-child{border:0}
-.facts b{display:block;font:500 clamp(26px,3vw,42px)/1.1 "Cormorant Garamond",Georgia,serif;color:var(--navy)}
+.facts b{display:block;font:var(--hw) clamp(26px,3vw,42px)/1.1 var(--hf);color:var(--navy)}
 .facts span{font-size:12px;letter-spacing:.2em;text-transform:uppercase;color:var(--mut)}
 section.pad{padding:clamp(80px,11vw,160px) 0}
-.statement{font:500 clamp(28px,3.9vw,56px)/1.18 "Cormorant Garamond",Georgia,serif;color:var(--navy);max-width:22em}
+.statement{font:500 clamp(28px,3.9vw,56px)/1.18 var(--hf);color:var(--navy);max-width:22em}
 .statement .dim{opacity:.18}
 .w{display:inline-block}
 .hd{display:flex;justify-content:space-between;align-items:end;gap:30px;margin-bottom:50px;flex-wrap:wrap}
@@ -46,12 +51,12 @@ section.pad{padding:clamp(80px,11vw,160px) 0}
 .prac{display:grid;grid-template-columns:1.1fr 1fr;gap:clamp(30px,6vw,100px);align-items:start}
 .list{border-top:1px solid var(--line)}
 .item{display:grid;grid-template-columns:54px 1fr 24px;align-items:center;padding:28px 0;border-bottom:1px solid var(--line);cursor:default;transition:color .3s,padding .4s}
-.item em{font:italic 500 20px "Cormorant Garamond",serif;color:var(--gold)}
+.item em{font:italic 500 20px var(--hf);color:var(--gold)}
 .item h3{font-size:clamp(28px,3.4vw,50px);transition:color .3s}
 .item i{font-style:normal;transition:transform .4s;color:var(--gold)}
 .item.on,.item:hover{padding-left:14px}.item.on i,.item:hover i{transform:translateX(-8px)}
-.item:not(.on) h3{color:rgba(23,20,63,.5)}
-.pic{position:sticky;top:110px;aspect-ratio:4/5;overflow:hidden;background:#ddd}
+.item:not(.on) h3{color:color-mix(in srgb,var(--navy) 55%,transparent)}
+.pic{border-radius:var(--r);position:sticky;top:110px;aspect-ratio:4/5;overflow:hidden;background:#ddd}
 .pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transform:scale(1.06);transition:opacity .8s,transform 1.4s}
 .pic img.on{opacity:1;transform:scale(1)}
 .pillars{display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(24px,4vw,64px)}
@@ -59,14 +64,14 @@ section.pad{padding:clamp(80px,11vw,160px) 0}
 .pil::before{content:"";position:absolute;top:-1px;left:0;width:60px;height:3px;background:var(--gold)}
 .pil h3{font-size:clamp(28px,2.8vw,40px);margin:14px 0 14px}.pil p{color:var(--mut)}
 .story{display:grid;grid-template-columns:1fr 1fr;gap:clamp(30px,6vw,100px);align-items:center}
-.story .img{aspect-ratio:5/4;overflow:hidden}.story .img img{width:100%;height:115%;object-fit:cover}
+.story .img{border-radius:var(--r);aspect-ratio:5/4;overflow:hidden}.story .img img{width:100%;height:115%;object-fit:cover}
 .story h2{font-size:clamp(36px,4.6vw,66px);margin:16px 0 24px}.story p{color:var(--mut);margin-bottom:16px}
-.year{padding-bottom:18px;font:500 clamp(70px,10vw,150px)/.9 "Cormorant Garamond",serif;color:var(--gold);margin-bottom:6px}
-.dark{background:var(--navy);color:var(--ivory)}
-.dark h2,.dark h3{color:var(--ivory)}
+.year{padding-bottom:18px;font:500 clamp(70px,10vw,150px)/.9 var(--hf);color:var(--gold);margin-bottom:6px}
+.dark{background:var(--dbg);color:var(--dfg)}
+.dark h2,.dark h3{color:var(--dfg)}
 .corp{display:grid;grid-template-columns:1fr 1fr;align-items:stretch}
 .corp .txt{padding:clamp(50px,8vw,120px) clamp(22px,5vw,64px) clamp(50px,8vw,120px) max(clamp(22px,5vw,64px),calc((100vw - 1280px)/2 + clamp(22px,5vw,64px)))}
-.corp h2{font-size:clamp(34px,4.2vw,60px);margin:16px 0 22px}.corp p{color:rgba(247,243,234,.72);margin-bottom:30px;max-width:30em}
+.corp h2{font-size:clamp(34px,4.2vw,60px);margin:16px 0 22px}.corp p{color:color-mix(in srgb,var(--dfg) 72%,transparent);margin-bottom:30px;max-width:30em}
 .corp .img{position:relative;min-height:340px;overflow:hidden}.corp .img img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .post{display:grid;grid-template-columns:150px 1fr 40px;gap:30px;align-items:center;padding:34px 0;border-top:1px solid var(--line);transition:padding .4s}
 .post:last-child{border-bottom:1px solid var(--line)}
@@ -77,15 +82,45 @@ section.pad{padding:clamp(80px,11vw,160px) 0}
 .contact{display:grid;grid-template-columns:1.1fr 1fr;gap:clamp(30px,6vw,100px)}
 .contact h2{font-size:clamp(40px,5.4vw,80px);margin:16px 0 30px}
 .contact dl{display:grid;gap:24px}.contact dt{font-size:11.5px;letter-spacing:.24em;text-transform:uppercase;color:var(--gold);margin-bottom:6px}
-.contact dd{font:500 clamp(20px,2vw,28px)/1.3 "Cormorant Garamond",serif;color:var(--ivory)}
-.careers{display:flex;justify-content:space-between;gap:30px;align-items:center;flex-wrap:wrap;padding:clamp(36px,5vw,64px);border:1px solid var(--line);background:var(--paper)}
+.contact dd{font:500 clamp(20px,2vw,28px)/1.3 var(--hf);color:var(--dfg)}
+.careers{border-radius:var(--r);display:flex;justify-content:space-between;gap:30px;align-items:center;flex-wrap:wrap;padding:clamp(36px,5vw,64px);border:1px solid var(--line);background:var(--paper)}
 .careers h3{font-size:clamp(28px,3vw,44px);margin:12px 0 10px}.careers p{color:var(--mut);max-width:38em}
-footer{background:var(--navy);color:rgba(247,243,234,.6);font-size:12.5px;padding:28px 0;border-top:1px solid rgba(247,243,234,.14)}
+footer{background:var(--dbg);color:color-mix(in srgb,var(--dfg) 60%,transparent);font-size:12.5px;padding:28px 0;border-top:1px solid color-mix(in srgb,var(--dfg) 14%,transparent)}
 footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
 .rv{opacity:0;transform:translateY(30px)}
+
+html[data-theme=corporate] .hero h1 em{font-style:normal}
+html[data-theme=corporate] .eyebrow{color:var(--gold)}
+html[data-theme=corporate] .pil{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:30px;border-top:3px solid var(--gold)}
+html[data-theme=corporate] .pil::before{display:none}
+html[data-theme=corporate] .list{border:0;display:grid;gap:10px}
+html[data-theme=corporate] .item{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px}
+html[data-theme=corporate] .item.on{border-color:var(--gold);box-shadow:0 10px 30px rgba(15,42,92,.1)}
+html[data-theme=corporate] .item h3{font-size:clamp(22px,2.4vw,32px)}
+html[data-theme=corporate] .item em{font-style:normal;font-weight:700;font-size:14px}
+html[data-theme=corporate] .year{font-weight:700;letter-spacing:-.05em}
+html[data-theme=corporate] .statement{font-weight:600;letter-spacing:-.025em}
+html[data-theme=corporate] .post{border-radius:var(--r)}
+html[data-theme=corporate] .facts{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);margin-top:-1px}
+html[data-theme=corporate] .facts div{padding-left:clamp(14px,3vw,40px)}
+html[data-theme=heritage] .hero h1 em,html[data-theme=heritage] .year{background:linear-gradient(120deg,#f1dba0,#CEA749 55%,#9a6f27);-webkit-background-clip:text;background-clip:text;color:transparent}
+html[data-theme=heritage] .careers,html[data-theme=heritage] .pil{background:var(--paper)}
+html[data-theme=heritage] .pil{padding:28px;border:1px solid var(--line)}
+html[data-theme=heritage] .btn.fill{background:linear-gradient(120deg,#f1dba0,#CEA749 55%,#9a6f27);border-color:transparent;color:#0E0D2A}
+html[data-theme=stone] .hero h1{font-size:clamp(50px,8.2vw,128px);letter-spacing:-.045em}
+html[data-theme=stone] .hero h1 em{font-style:italic}
+html[data-theme=stone] .band{height:clamp(260px,46vw,680px)}
+html[data-theme=stone] .pil{background:var(--paper);padding:30px;border:0}
+html[data-theme=stone] .pil::before{background:var(--gold);width:100%;height:2px}
+html[data-theme=stone] .item h3{font-style:italic}
+.tp{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:90;display:flex;gap:4px;padding:5px;background:#111;border-radius:40px;box-shadow:0 10px 40px rgba(0,0,0,.35);font:600 11px/1 "Helvetica Neue",Arial,sans-serif;letter-spacing:.06em}
+.tp button{border:0;background:transparent;color:#bbb;padding:10px 14px;border-radius:30px;cursor:pointer;font:inherit;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.tp button i{width:11px;height:11px;border-radius:50%;border:1px solid rgba(255,255,255,.5)}
+.tp button.on{background:#fff;color:#111}
+@media(max-width:560px){.tp button{padding:9px 9px;font-size:10px}.tp button i{display:none}}
 @media(max-width:860px){nav ul{display:none}nav img{height:24px}.hero{padding-top:120px}.hero .top,.prac,.story,.corp,.contact{grid-template-columns:1fr}.pillars{grid-template-columns:1fr}.pic{display:none}.post{grid-template-columns:1fr;gap:8px}.post i{display:none}.facts b{font-size:22px}.corp .txt{padding:60px 22px}.item h3{font-size:30px}}
 </style></head><body>
-<nav id="nav"><div class="wrap"><a href="#top"><img src="assets/logo.svg" alt="Christos Patsalides LLC"></a>
+<nav id="nav"><div class="wrap"><a href="#top"><img id="logo" src="assets/logo.svg" alt="Christos Patsalides LLC"></a>
 <ul><li><a href="#firm">The Firm</a></li><li><a href="#practice">Expertise</a></li><li><a href="#insights">Insights</a></li><li><a href="#contact">Contact</a></li></ul>
 <a class="btn" href="#contact" style="padding:11px 20px">Contact us</a></div></nav>
 <main id="top">
@@ -146,6 +181,7 @@ footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
 </div></section>
 <footer><div class="wrap"><span>© Christos Patsalides LLC. Concept redesign of the firm’s public website — not an official page.</span><a href="https://www.patsalides.com.cy/">patsalides.com.cy</a></div></footer>
 </main>
+<div class="tp" id="tp"><button data-t="classic" class="on"><i style="background:#F7F3EA"></i>Editorial Classic</button><button data-t="corporate"><i style="background:#0F2A5C"></i>Modern Corporate</button><button data-t="heritage"><i style="background:#CEA749"></i>Heritage Dark</button><button data-t="stone"><i style="background:#2F5A47"></i>Stone &amp; Green</button></div>
 <script src="vendor/gsap.min.js"></script><script src="vendor/ScrollTrigger.min.js"></script><script src="vendor/lenis.min.js"></script>
 <script>
 gsap.registerPlugin(ScrollTrigger);
@@ -170,4 +206,9 @@ document.querySelectorAll('.rv').forEach(el=>ScrollTrigger.create({trigger:el,st
 const items=[...document.querySelectorAll('.item')],imgs=[...document.querySelectorAll('#pic img')];
 const set=i=>{items.forEach((x,k)=>x.classList.toggle('on',k===i));imgs.forEach((x,k)=>x.classList.toggle('on',k===i))};
 items.forEach((it,i)=>{it.addEventListener('mouseenter',()=>set(i));it.addEventListener('click',()=>set(i))});
+
+const tb=[...document.querySelectorAll('#tp button')],lg=document.getElementById('logo');
+function theme(t){document.documentElement.dataset.theme=t;tb.forEach(b=>b.classList.toggle('on',b.dataset.t===t));lg.src=t==='heritage'?'assets/logo-light.svg':'assets/logo.svg';try{history.replaceState(null,'','#'+(location.hash.startsWith('#t=')?'':'')+'')}catch(e){}ScrollTrigger.refresh()}
+tb.forEach(b=>b.addEventListener('click',()=>theme(b.dataset.t)));
+const q=new URLSearchParams(location.search).get('theme');if(q)theme(q);
 </script></body></html>
