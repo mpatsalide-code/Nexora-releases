@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Christos Patsalides LLC — Concept redesign (Premium)</title>
+<meta name="description" content="Concept redesign for Christos Patsalides LLC, Nicosia.">
+<meta name="claude:search" content="Photo-led modern premium concept website for a Nicosia law firm">
+<style>
+:root{--navy:#0A1A3F;--navy2:#10285c;--ink:#14213d;--mut:#5b6785;--gold:#C3A15F;--bg:#fff;--soft:#F3F5F9;--line:rgba(10,26,63,.12);--f:"Helvetica Neue",Inter,"Segoe UI",Arial,sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+html.lenis{height:auto}.lenis.lenis-smooth{scroll-behavior:auto!important}
+body{background:var(--bg);color:var(--ink);font:400 17px/1.65 var(--f);overflow-x:hidden;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}img{display:block;max-width:100%}
+h1,h2,h3{font-weight:600;letter-spacing:-.03em;line-height:1.04;color:var(--navy)}
+.wrap{max-width:1320px;margin:0 auto;padding:0 clamp(22px,5vw,72px)}
+.tag{font-size:12px;font-weight:600;letter-spacing:.22em;text-transform:uppercase;color:var(--gold)}
+nav{position:fixed;top:0;left:0;right:0;z-index:60;transition:background .4s,box-shadow .4s}
+nav .wrap{display:flex;align-items:center;justify-content:space-between;height:84px}
+nav img{height:30px;transition:.3s}
+nav ul{display:flex;gap:38px;list-style:none;font-size:14px;font-weight:500}
+nav ul a{color:#fff;opacity:.85;transition:.3s}nav ul a:hover{opacity:1}
+nav .cta{padding:12px 24px;background:#fff;color:var(--navy);font-size:13px;font-weight:600;border-radius:100px;transition:.3s}
+nav .cta:hover{background:var(--gold);color:var(--navy)}
+nav.s{background:rgba(255,255,255,.95);backdrop-filter:blur(14px);box-shadow:0 1px 0 var(--line)}
+nav.s ul a{color:var(--ink)}nav.s .cta{background:var(--navy);color:#fff}nav.s .cta:hover{background:var(--gold);color:var(--navy)}
+.lg2{display:none}nav:not(.s) .lg1{display:none}nav:not(.s) .lg2{display:block}
+/* hero */
+.hero{position:relative;height:100vh;min-height:640px;color:#fff;overflow:hidden;display:flex;align-items:flex-end}
+.hero .bg{position:absolute;inset:-6%;background:url(assets/library.jpg) center/cover;will-change:transform}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(10,26,63,.55) 0%,rgba(10,26,63,.35) 35%,rgba(10,26,63,.88) 100%)}
+.hero .wrap{position:relative;z-index:2;width:100%;padding-bottom:clamp(40px,7vh,80px)}
+.hero h1{color:#fff;font-size:clamp(40px,6.2vw,96px);max-width:11em;margin:18px 0 28px}
+.hero .sub{display:flex;justify-content:space-between;align-items:flex-end;gap:40px;flex-wrap:wrap}
+.hero p{max-width:30em;font-size:clamp(16px,1.3vw,19px);color:rgba(255,255,255,.82)}
+.btns{display:flex;gap:12px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:10px;padding:17px 32px;border-radius:100px;font-size:14px;font-weight:600;transition:.35s;border:1px solid rgba(255,255,255,.5);color:#fff}
+.btn:hover{background:#fff;color:var(--navy)}
+.btn.g{background:var(--gold);border-color:var(--gold);color:var(--navy)}.btn.g:hover{background:#fff;border-color:#fff}
+.btn.d{border-color:var(--navy);color:var(--navy)}.btn.d:hover{background:var(--navy);color:#fff}
+.glass{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;margin-top:34px;background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.2);border-radius:14px;overflow:hidden;backdrop-filter:blur(10px)}
+.glass div{background:rgba(10,26,63,.45);padding:20px 26px}
+.glass b{display:block;font-size:clamp(20px,2vw,28px);font-weight:600;letter-spacing:-.02em}
+.glass span{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.65)}
+/* intro */
+section{position:relative}
+.pad{padding:clamp(80px,11vw,170px) 0}
+.intro{display:grid;grid-template-columns:.8fr 1.6fr;gap:clamp(30px,6vw,110px)}
+.intro .big{font-size:clamp(28px,3.6vw,54px);line-height:1.15;letter-spacing:-.03em;font-weight:500;color:var(--navy)}
+.big .w{display:inline-block}
+/* areas */
+.head{display:flex;justify-content:space-between;align-items:flex-end;gap:30px;margin-bottom:56px;flex-wrap:wrap}
+.head h2{font-size:clamp(38px,5.6vw,84px);margin-top:14px}
+.cards{display:grid;grid-template-columns:repeat(5,1fr);gap:16px}
+.card{position:relative;aspect-ratio:3/4.4;border-radius:16px;overflow:hidden;color:#fff;display:flex;flex-direction:column;justify-content:flex-end;padding:26px;isolation:isolate}
+.card img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2;transition:transform 1.2s cubic-bezier(.2,.8,.2,1)}
+.card::after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(180deg,rgba(10,26,63,0) 30%,rgba(10,26,63,.92));transition:opacity .5s}
+.card:hover img{transform:scale(1.08)}
+.card small{font-size:12px;letter-spacing:.2em;color:var(--gold);font-weight:600}
+.card h3{color:#fff;font-size:clamp(22px,1.9vw,30px);margin:8px 0 0}
+.card i{position:absolute;top:22px;right:22px;width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,.18);backdrop-filter:blur(6px);display:grid;place-items:center;font-style:normal;transition:.4s}
+.card:hover i{background:var(--gold);color:var(--navy);transform:rotate(-45deg)}
+/* band */
+.band{min-height:min(92vh,780px);padding:90px 0;position:relative;color:#fff;display:flex;align-items:center;overflow:hidden}
+.band .bg{position:absolute;inset:-12% 0;background:url(assets/boardroom.jpg) center/cover}
+.band::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(10,26,63,.92),rgba(10,26,63,.45))}
+.band .wrap{position:relative;z-index:2}
+.band .yr{font-size:clamp(80px,12vw,190px);font-weight:600;letter-spacing:-.06em;line-height:.85;color:transparent;-webkit-text-stroke:1.5px var(--gold)}
+.band h2{color:#fff;font-size:clamp(28px,3.4vw,50px);max-width:16em;margin:22px 0 18px}
+.band p{max-width:34em;color:rgba(255,255,255,.8);margin-bottom:28px}
+/* pillars */
+.dark{background:var(--navy);color:#fff}
+.dark h2,.dark h3{color:#fff}
+.pil{display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(24px,4vw,70px);margin-top:60px}
+.pil div{border-top:1px solid rgba(255,255,255,.25);padding-top:28px}
+.pil span{font-size:14px;color:var(--gold);font-weight:600}
+.pil h3{font-size:clamp(24px,2.4vw,34px);margin:14px 0}.pil p{color:rgba(255,255,255,.7)}
+/* split */
+.split{display:grid;grid-template-columns:1fr 1fr;gap:clamp(30px,6vw,100px);align-items:center}
+.split .img{border-radius:18px;overflow:hidden;aspect-ratio:4/3}.split .img img{width:100%;height:115%;object-fit:cover}
+.split h2{font-size:clamp(34px,4.4vw,64px);margin:16px 0 22px}.split p{color:var(--mut);margin-bottom:28px;max-width:30em}
+/* insights */
+.posts{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.post{background:var(--soft);border-radius:16px;padding:34px;min-height:340px;display:flex;flex-direction:column;justify-content:space-between;transition:.45s}
+.post:hover{background:var(--navy);color:#fff;transform:translateY(-6px)}
+.post:hover h3{color:#fff}
+.post time{font-size:12px;letter-spacing:.16em;text-transform:uppercase;font-weight:600;color:var(--gold)}
+.post h3{font-size:clamp(22px,2vw,28px);line-height:1.15;margin-top:18px;letter-spacing:-.02em;transition:.3s}
+.post span{font-size:14px;font-weight:600}
+/* careers + contact */
+.car{background:var(--soft);border-radius:22px;padding:clamp(34px,5vw,72px);display:flex;justify-content:space-between;gap:30px;align-items:center;flex-wrap:wrap}
+.car h2{font-size:clamp(30px,3.6vw,52px);max-width:14em;margin:12px 0}.car p{color:var(--mut);max-width:36em}
+.contact{display:grid;grid-template-columns:1.1fr 1fr;gap:clamp(30px,6vw,100px)}
+.contact h2{font-size:clamp(40px,6vw,92px);margin:16px 0 34px}
+.contact dl{display:grid;gap:26px}.contact dt{font-size:12px;letter-spacing:.2em;text-transform:uppercase;color:var(--gold);font-weight:600;margin-bottom:6px}
+.contact dd{font-size:clamp(18px,1.8vw,24px);line-height:1.4;font-weight:500}
+footer{background:#06122e;color:rgba(255,255,255,.6);font-size:13px;padding:26px 0}
+footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.rv{opacity:0;transform:translateY(34px)}
+@media(max-width:1000px){.cards{grid-template-columns:repeat(2,1fr)}.card{aspect-ratio:4/4.6}.posts,.pil{grid-template-columns:1fr}.intro,.split,.contact{grid-template-columns:1fr}}
+@media(max-width:760px){nav ul{display:none}nav img{height:24px}nav .cta{padding:10px 16px}.glass{grid-template-columns:1fr}.glass div{padding:12px 18px}.hero{align-items:flex-end}.hero h1{margin:14px 0 20px}.hero p{font-size:15px}.cards{grid-template-columns:1fr 1fr;gap:10px}.card{padding:16px;aspect-ratio:3/4.2}.card h3{font-size:19px}.band .yr{font-size:84px}}
+</style></head><body>
+<nav id="nav"><div class="wrap"><a href="#top"><img class="lg1" src="assets/logo.svg" alt="Christos Patsalides LLC"><img class="lg2" src="assets/logo-light.svg" alt="Christos Patsalides LLC"></a>
+<ul><li><a href="#firm">The Firm</a></li><li><a href="#practice">Expertise</a></li><li><a href="#insights">Insights</a></li><li><a href="#contact">Contact</a></li></ul>
+<a class="cta" href="#contact">Contact us</a></div></nav>
+<main id="top">
+<header class="hero"><div class="bg" id="hbg"></div><div class="wrap">
+<div class="tag">Nicosia · Cyprus</div>
+<h1 id="h1">Advising and protecting our clients’ interests.</h1>
+<div class="sub"><p>Our lawyers and management consultants apply an interdisciplinary approach to problem solving, whether dealing with personal or corporate issues.</p>
+<div class="btns"><a class="btn g" href="#practice">Our expertise</a><a class="btn" href="#contact">Contact us</a></div></div>
+<div class="glass" id="glass"><div><b>Since 1996</b><span>Advising clients</span></div><div><b>Nicosia</b><span>Close to the Courts</span></div><div><b>Law &amp; Consulting</b><span>Interdisciplinary approach</span></div></div>
+</div></header>
+
+<section class="pad" id="firm"><div class="wrap intro"><div class="tag">The Firm</div>
+<p class="big" id="big">Morals, principles and professionalism, and the ability to adapt to our clients’ needs. We have been advising and protecting our clients’ interests diligently since 1996.</p></div></section>
+
+<section class="pad" id="practice" style="padding-top:0"><div class="wrap">
+<div class="head"><div><div class="tag">What we offer</div><h2>Areas of practice</h2></div><a class="btn d" href="https://www.patsalides.com.cy/areas-of-practice/">All areas →</a></div>
+<div class="cards">
+<a class="card rv" href="https://www.patsalides.com.cy/areas-of-practice/"><img src="assets/library.jpg" alt=""><i>→</i><small>01</small><h3>Litigation</h3></a>
+<a class="card rv" href="https://www.patsalides.com.cy/areas-of-practice/"><img src="assets/bust.jpg" alt=""><i>→</i><small>02</small><h3>Insurance</h3></a>
+<a class="card rv" href="https://www.patsalides.com.cy/areas-of-practice/"><img src="assets/building.png" alt=""><i>→</i><small>03</small><h3>Real Estate</h3></a>
+<a class="card rv" href="https://www.patsalides.com.cy/areas-of-practice/"><img src="assets/books.jpg" alt=""><i>→</i><small>04</small><h3>Mass Media &amp; Entertainment</h3></a>
+<a class="card rv" href="https://www.patsalides.com.cy/areas-of-practice/"><img src="assets/lounge.jpg" alt=""><i>→</i><small>05</small><h3>Family Law</h3></a>
+</div></div></section>
+
+<section class="band"><div class="bg" id="bbg"></div><div class="wrap"><div class="yr">1996</div>
+<h2>Founded in the heart of Nicosia, close to the Courts and the business centre.</h2>
+<p>Founded by Christos Patsalides under the name Christos Patsalides &amp; Associates, the firm is a preferred partner for clients dealing with complex regulation or disputes, or considering financial solutions in new markets.</p>
+<a class="btn" href="https://www.patsalides.com.cy/about-us/">About us</a></div></section>
+
+<section class="dark pad"><div class="wrap"><div class="tag">Our approach</div><h2 style="font-size:clamp(36px,5vw,72px);margin-top:14px;max-width:12em">Built on diligence and trust</h2>
+<div class="pil"><div class="rv"><span>01 — Our presence</span><h3>Formation, governance and operation</h3><p>Our lawyers and management consultants help you with all aspects of your corporation.</p></div>
+<div class="rv"><span>02 — Recognised excellence</span><h3>Morals, principles, professionalism</h3><p>Our standing rests on our morals, principles and professionalism, and our ability to adapt.</p></div>
+<div class="rv"><span>03 — Philosophy</span><h3>Diligence since 1996</h3><p>We have been advising and protecting our clients’ interests diligently since 1996.</p></div></div></div></section>
+
+<section class="pad"><div class="wrap split"><div class="img rv"><img src="assets/reception.jpg" alt="Reception" id="par"></div>
+<div class="rv"><div class="tag">Corporate services</div><h2>Christos Patsalides Corporate Management Ltd</h2><p>Corporate management services alongside the firm’s legal practice.</p><a class="btn d" href="https://www.patsalides.com.cy/christos-patsalides-corporate-management-ltd/">Discover →</a></div></div></section>
+
+<section class="pad" id="insights" style="padding-top:0"><div class="wrap">
+<div class="head"><div><div class="tag">Blog</div><h2>Latest insights</h2></div><a class="btn d" href="https://www.patsalides.com.cy/news/">All news →</a></div>
+<div class="posts">
+<a class="post rv" href="https://www.patsalides.com.cy/representative-actions-in-cyprus-bridging-the-gap-between-regulatory-enforcement-and-consumer-compensation/"><div><time>Sep 30, 2026</time><h3>Representative Actions in Cyprus: Bridging the Gap Between Regulatory Enforcement and Consumer Compensation</h3></div><span>Read more →</span></a>
+<a class="post rv" href="https://www.patsalides.com.cy/directive-eu-2024-2853-the-new-liability-framework-for-defective-products-in-the-digital-age/"><div><time>Jun 24, 2026</time><h3>Directive (EU) 2024/2853: Product Liability in the Digital Age</h3></div><span>Read more →</span></a>
+<a class="post rv" href="https://www.patsalides.com.cy/how-are-ex-gratia-payments-on-termination-of-employment-now-taxed/"><div><time>Jun 17, 2026</time><h3>How Are Ex Gratia Payments on Termination of Employment Now Taxed?</h3></div><span>Read more →</span></a>
+</div></div></section>
+
+<section style="padding-bottom:clamp(80px,11vw,170px)"><div class="wrap"><div class="car rv"><div><div class="tag">Careers</div><h2>Build a long and fruitful career with us</h2><p>We are committed to a diverse working environment based on high moral values, knowledge and expertise.</p></div><a class="btn g" href="https://www.patsalides.com.cy/careers/">Apply now</a></div></div></section>
+
+<section class="dark pad" id="contact"><div class="wrap contact"><div><div class="tag">Contact us</div><h2>How can we help?</h2><a class="btn g" href="mailto:info@patsalides.com.cy">info@patsalides.com.cy</a></div>
+<dl><div><dt>Address</dt><dd>31 Evagoras Avenue, Evagoras Building, 4th Floor, 1066 Nicosia, Cyprus</dd></div><div><dt>Post</dt><dd>P.O. Box 25617, 1311 Nicosia, Cyprus</dd></div><div><dt>Phone</dt><dd>+357 22 677 677<br>+357 22 674 422</dd></div></dl></div></section>
+<footer><div class="wrap"><span>© Christos Patsalides LLC. Concept redesign of the firm’s public website — not an official page.</span><a href="https://www.patsalides.com.cy/">patsalides.com.cy</a></div></footer>
+</main>
+<script src="vendor/gsap.min.js"></script><script src="vendor/ScrollTrigger.min.js"></script><script src="vendor/lenis.min.js"></script>
+<script>
+gsap.registerPlugin(ScrollTrigger);
+const L=new Lenis({lerp:.09});L.on('scroll',ScrollTrigger.update);gsap.ticker.add(t=>L.raf(t*1000));gsap.ticker.lagSmoothing(0);
+document.querySelectorAll('a[href^="#"]').forEach(a=>a.addEventListener('click',e=>{const t=document.querySelector(a.getAttribute('href'));if(t){e.preventDefault();L.scrollTo(t,{offset:-60})}}));
+const nav=document.getElementById('nav');ScrollTrigger.create({start:60,onUpdate:s=>nav.classList.toggle('s',s.scroll()>60)});
+// hero
+gsap.from('#hbg',{scale:1.18,duration:2.4,ease:'expo.out'});
+gsap.from('.hero .tag,#h1,.hero .sub,#glass',{y:50,opacity:0,duration:1.3,ease:'expo.out',stagger:.12,delay:.2});
+gsap.to('#hbg',{yPercent:12,ease:'none',scrollTrigger:{trigger:'.hero',start:'top top',end:'bottom top',scrub:true}});
+gsap.to('#bbg',{yPercent:10,ease:'none',scrollTrigger:{trigger:'.band',start:'top bottom',end:'bottom top',scrub:true}});
+gsap.to('#par',{yPercent:-8,ease:'none',scrollTrigger:{trigger:'#par',start:'top bottom',end:'bottom top',scrub:true}});
+// statement
+const big=document.getElementById('big');big.innerHTML=big.textContent.split(' ').map(w=>`<span class="w">${w}</span>`).join(' ');
+const ws=big.querySelectorAll('.w');gsap.set(ws,{opacity:.16});
+gsap.to(ws,{opacity:1,stagger:.1,ease:'none',scrollTrigger:{trigger:big,start:'top 80%',end:'bottom 50%',scrub:true}});
+// reveals (staggered batches)
+ScrollTrigger.batch('.rv',{start:'top 90%',once:true,onEnter:b=>gsap.to(b,{opacity:1,y:0,duration:1.1,ease:'power3.out',stagger:.1})});
+</script></body></html>
