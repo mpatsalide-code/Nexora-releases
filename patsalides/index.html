@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Christos Patsalides LLC — Concept redesign</title>
+<meta name="description" content="Animated concept redesign for Christos Patsalides LLC, Nicosia. Advising and protecting clients since 1996.">
+<meta name="claude:search" content="Animated 3D concept website for Christos Patsalides LLC, a Nicosia law firm: GSAP, Lenis, Three.js">
+<style>
+:root{--ink:#0d0c26;--navy:#17143f;--navy2:#221e5c;--gold:#CEA749;--gold2:#BD995C;--cream:#f4ecd9;--mut:#a9a6c4;--g:linear-gradient(120deg,#f1dba0,#CEA749 50%,#8f6d2c)}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:auto}html.lenis{height:auto}.lenis.lenis-smooth{scroll-behavior:auto!important}
+body{background:var(--ink);color:var(--cream);font:400 17px/1.6 "Helvetica Neue",Inter,Arial,sans-serif;overflow-x:hidden}
+h1,h2,h3,.serif{font-family:"Cormorant Garamond",Georgia,"Times New Roman",serif;font-weight:500;letter-spacing:-.01em;line-height:1.02}
+a{color:inherit;text-decoration:none}
+#gl{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
+#gl.on{pointer-events:auto;cursor:grab}
+main{position:relative;z-index:1}
+.grad{background:var(--g);-webkit-background-clip:text;background-clip:text;color:transparent}
+.wrap{max-width:1240px;margin:0 auto;padding:0 clamp(20px,5vw,56px)}
+.eyebrow{font:600 12px/1 "Helvetica Neue",Arial,sans-serif;letter-spacing:.28em;text-transform:uppercase;color:var(--gold)}
+nav{position:fixed;top:0;left:0;right:0;z-index:50;display:flex;justify-content:space-between;align-items:center;padding:18px clamp(20px,5vw,56px);transition:background .4s,backdrop-filter .4s}
+nav.s{background:rgba(13,12,38,.72);backdrop-filter:blur(14px)}
+nav img{height:26px;display:block}nav .btn{white-space:nowrap}
+nav ul{display:flex;gap:30px;list-style:none;font-size:13px;letter-spacing:.12em;text-transform:uppercase}
+nav ul a{opacity:.75;transition:.3s}nav ul a:hover{opacity:1;color:var(--gold)}
+.btn{display:inline-flex;align-items:center;gap:10px;padding:15px 28px;border:1px solid var(--gold);color:var(--cream);font-size:13px;letter-spacing:.16em;text-transform:uppercase;border-radius:2px;transition:.35s;position:relative;overflow:hidden}
+.btn:hover{background:var(--g);color:var(--ink);border-color:transparent}
+.btn.fill{background:var(--g);color:var(--ink);border-color:transparent}
+.hero{min-height:100vh;display:flex;align-items:center;padding-top:90px}
+.hero .wrap{width:100%}
+.hero h1{font-size:clamp(44px,6.6vw,100px);max-width:7.4em}
+.hero p{max-width:30em;margin:26px 0 38px;color:var(--mut);font-size:clamp(16px,1.4vw,19px)}
+.hero .row{display:flex;gap:14px;flex-wrap:wrap}
+.scroll{position:absolute;left:clamp(20px,5vw,56px);bottom:30px;font-size:11px;letter-spacing:.3em;text-transform:uppercase;color:var(--mut);display:flex;gap:14px;align-items:center}
+.scroll i{width:54px;height:1px;background:var(--gold);transform-origin:left;animation:ln 2.2s infinite}
+@keyframes ln{0%{transform:scaleX(0)}60%{transform:scaleX(1)}100%{transform:scaleX(1);opacity:0}}
+.w{display:inline-block;overflow:hidden;vertical-align:top;padding-bottom:.12em;margin-bottom:-.12em}.w>i{display:inline-block;font-style:normal;will-change:transform}
+.marq{border-block:1px solid rgba(206,167,73,.25);padding:22px 0;overflow:hidden;white-space:nowrap;background:rgba(13,12,38,.7);backdrop-filter:blur(6px)}
+.marq div{display:inline-flex;gap:46px;font:italic 500 clamp(26px,3.4vw,44px)/1 "Cormorant Garamond",Georgia,serif;color:var(--cream)}
+.marq span::after{content:"◆";color:var(--gold);font-size:.4em;margin-left:46px;vertical-align:middle;font-style:normal}
+/* story */
+#story{height:100vh;position:relative}
+.pin{height:100vh;display:flex;align-items:center;position:relative}
+.step{position:absolute;left:clamp(20px,5vw,56px);max-width:min(500px,86vw);opacity:0}
+.step h2{font-size:clamp(40px,5vw,78px);margin:14px 0 18px}
+.step p{color:var(--mut);margin-bottom:26px}
+.dots{position:absolute;right:clamp(20px,5vw,56px);top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:12px}
+.dots b{width:7px;height:7px;border-radius:50%;background:rgba(206,167,73,.3);transition:.3s}.dots b.on{background:var(--gold);transform:scale(1.5)}
+/* sections on solid */
+.solid{background:var(--ink);position:relative;z-index:2}
+section.pad{padding:clamp(80px,12vw,170px) 0}
+.sh{font-size:clamp(40px,6vw,92px);margin:16px 0 0;max-width:11em}
+.areas{margin-top:60px;border-top:1px solid rgba(206,167,73,.25)}
+.area{display:grid;grid-template-columns:70px 1fr auto;gap:20px;align-items:center;padding:30px 0;border-bottom:1px solid rgba(206,167,73,.25);position:relative;transition:padding .45s,color .3s;cursor:default}
+.area::before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(206,167,73,.14),transparent);transform:scaleX(0);transform-origin:left;transition:transform .55s cubic-bezier(.2,.8,.2,1)}
+.area:hover::before{transform:scaleX(1)}.area:hover{padding-left:18px;color:var(--gold)}
+.area>*{position:relative}.area em{font:italic 500 22px "Cormorant Garamond",serif;color:var(--gold)}
+.area h3{font-size:clamp(30px,4.2vw,64px)}
+.area span{font-size:24px;transition:transform .4s}.area:hover span{transform:translateX(-10px) rotate(-45deg)}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:clamp(30px,6vw,100px);align-items:center}
+.est{font:500 clamp(120px,22vw,320px)/.8 "Cormorant Garamond",serif;background:var(--g);-webkit-background-clip:text;background-clip:text;color:transparent}
+.card{background:linear-gradient(160deg,var(--navy2),var(--navy));border:1px solid rgba(206,167,73,.3);padding:clamp(28px,4vw,54px);border-radius:4px}
+.card h3{font-size:clamp(30px,3.4vw,50px);margin:12px 0 14px}.card p{color:var(--mut);margin-bottom:26px}
+.posts{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:56px}
+.post{padding:30px;border:1px solid rgba(206,167,73,.25);display:flex;flex-direction:column;gap:18px;min-height:300px;transition:.4s;background:rgba(34,30,92,.25)}
+.post:hover{transform:translateY(-8px);border-color:var(--gold);background:rgba(34,30,92,.6)}
+.post time{font-size:12px;letter-spacing:.22em;text-transform:uppercase;color:var(--gold)}
+.post h3{font-size:clamp(24px,2.2vw,32px);line-height:1.12;flex:1}.post span{font-size:12px;letter-spacing:.2em;text-transform:uppercase;color:var(--mut)}
+.contact{display:grid;grid-template-columns:1.2fr 1fr;gap:clamp(30px,6vw,90px)}
+.contact dl{display:grid;gap:26px}.contact dt{font-size:12px;letter-spacing:.24em;text-transform:uppercase;color:var(--gold);margin-bottom:6px}
+.contact dd{font:500 clamp(20px,2vw,28px)/1.25 "Cormorant Garamond",serif}
+footer{padding:36px 0;border-top:1px solid rgba(206,167,73,.2);color:var(--mut);font-size:13px;position:relative;z-index:2;background:var(--ink)}
+footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.note{font-size:12px;color:var(--mut);margin-top:14px}
+.rv{opacity:0;transform:translateY(40px)}
+@media(max-width:860px){nav ul{display:none}nav img{height:20px}nav .btn{padding:9px 14px!important;font-size:11px}.split,.contact{grid-template-columns:1fr}.posts{grid-template-columns:1fr}.area{grid-template-columns:44px 1fr auto}.hero{align-items:flex-end;padding-bottom:110px}.hero h1{font-size:clamp(40px,12vw,64px)}.step{top:auto;bottom:9vh}.dots{display:none}.hero p{display:none}}
+@media(prefers-reduced-motion:reduce){.scroll i{animation:none}}
+</style></head>
+<body>
+<canvas id="gl"></canvas>
+<nav id="nav"><a href="#top"><img src="assets/logo-light.svg" alt="Christos Patsalides LLC"></a>
+<ul><li><a href="#story">Firm</a></li><li><a href="#practice">Practice</a></li><li><a href="#insights">Insights</a></li><li><a href="#contact">Contact</a></li></ul>
+<a class="btn" href="#contact" style="padding:11px 20px">Contact us</a></nav>
+<main id="top">
+<header class="hero"><div class="wrap">
+<div class="eyebrow">Nicosia · Cyprus · Since 1996</div>
+<h1 class="split-t" style="margin-top:22px">Advising and protecting <span class="grad">our clients’ interests.</span></h1>
+<p>Our lawyers and management consultants apply an interdisciplinary approach to problem solving, whether dealing with personal or corporate issues.</p>
+<div class="row"><a class="btn fill" href="#practice">Areas of practice</a><a class="btn" href="#contact">Contact us</a></div>
+</div><div class="scroll"><i></i>Scroll</div></header>
+<div class="marq"><div id="mq"></div></div>
+
+<section id="story"><div class="pin">
+<div class="step"><div class="eyebrow">01 — Our presence</div><h2>Formation, governance <span class="grad">and operation.</span></h2><p>Our lawyers and management consultants help you with all the aspects of your corporation, including formation, governance and operation.</p><a class="btn" href="https://www.patsalides.com.cy/christos-patsalides-corporate-management-ltd/">Corporate services</a></div>
+<div class="step"><div class="eyebrow">02 — Recognised excellence</div><h2>Morals, principles, <span class="grad">professionalism.</span></h2><p>Our standing rests on our morals, principles and professionalism, and on our ability to adapt to our clients’ needs.</p><a class="btn" href="https://www.patsalides.com.cy/about-us/">About us</a></div>
+<div class="step"><div class="eyebrow">03 — Philosophy</div><h2>Diligence <span class="grad">since 1996.</span></h2><p>We have been advising and protecting our clients’ interests diligently since 1996.</p><a class="btn" href="https://www.patsalides.com.cy/lawyers/">Our lawyers</a></div>
+<div class="dots"><b class="on"></b><b></b><b></b></div>
+</div></section>
+
+<div class="solid">
+<section class="pad" id="practice"><div class="wrap">
+<div class="eyebrow">What we offer</div><h2 class="sh split-t">Areas of <span class="grad">practice</span></h2>
+<div class="areas">
+<div class="area rv"><em>01</em><h3>Litigation</h3><span>→</span></div>
+<div class="area rv"><em>02</em><h3>Insurance</h3><span>→</span></div>
+<div class="area rv"><em>03</em><h3>Real Estate</h3><span>→</span></div>
+<div class="area rv"><em>04</em><h3>Mass Media &amp; Entertainment</h3><span>→</span></div>
+<div class="area rv"><em>05</em><h3>Family Law</h3><span>→</span></div>
+</div>
+<p class="note">The full list is on the firm’s <a href="https://www.patsalides.com.cy/areas-of-practice/" style="color:var(--gold)">Areas of Practice</a> page.</p>
+</div></section>
+
+<section class="pad" style="background:linear-gradient(180deg,var(--ink),var(--navy) 50%,var(--ink))"><div class="wrap split">
+<div class="est rv">1996</div>
+<div class="rv"><div class="eyebrow">Our story</div><h2 class="sh" style="font-size:clamp(36px,4.4vw,64px);margin-bottom:22px">Founded in the heart of Nicosia.</h2>
+<p style="color:var(--mut);margin-bottom:16px">The firm was founded in 1996 by Christos Patsalides under the name Christos Patsalides &amp; Associates. It is located in the heart of Nicosia, very close to the Courts and the business centre.</p>
+<p style="color:var(--mut);margin-bottom:28px">Its reputation for effective representation through innovative and practical solutions has made it a preferred partner for clients dealing with complex regulation or disputes, or considering financial solutions in new markets.</p>
+<a class="btn" href="https://www.patsalides.com.cy/about-us/">Read more</a></div>
+</div></section>
+
+<section class="pad"><div class="wrap">
+<div class="card rv"><div class="eyebrow">Corporate services</div><h3>Christos Patsalides Corporate Management Ltd</h3><p>Corporate management services alongside the firm’s legal practice.</p><a class="btn fill" href="https://www.patsalides.com.cy/christos-patsalides-corporate-management-ltd/">Discover</a></div>
+</div></section>
+
+<section class="pad" id="insights" style="padding-top:0"><div class="wrap">
+<div class="eyebrow">Blog</div><h2 class="sh split-t">Latest <span class="grad">insights</span></h2>
+<div class="posts">
+<a class="post rv" href="https://www.patsalides.com.cy/representative-actions-in-cyprus-bridging-the-gap-between-regulatory-enforcement-and-consumer-compensation/"><time>Sep 30, 2026</time><h3>Representative Actions in Cyprus: Bridging the Gap Between Regulatory Enforcement and Consumer Compensation</h3><span>Read more →</span></a>
+<a class="post rv" href="https://www.patsalides.com.cy/directive-eu-2024-2853-the-new-liability-framework-for-defective-products-in-the-digital-age/"><time>Jun 24, 2026</time><h3>Directive (EU) 2024/2853: Product Liability in the Digital Age</h3><span>Read more →</span></a>
+<a class="post rv" href="https://www.patsalides.com.cy/how-are-ex-gratia-payments-on-termination-of-employment-now-taxed/"><time>Jun 17, 2026</time><h3>How Are Ex Gratia Payments on Termination of Employment Now Taxed?</h3><span>Read more →</span></a>
+</div></div></section>
+
+<section class="pad" style="padding-top:0"><div class="wrap">
+<div class="card rv" style="display:flex;justify-content:space-between;gap:30px;align-items:center;flex-wrap:wrap"><div style="max-width:640px"><div class="eyebrow">Careers</div><h3>Build a long and fruitful career with us.</h3><p style="margin:0;color:var(--mut)">We are committed to a diverse working environment based on high moral values, knowledge and expertise. If you share our values, get in touch.</p></div><a class="btn fill" href="https://www.patsalides.com.cy/careers/">Apply now</a></div>
+</div></section>
+
+<section class="pad" id="contact" style="border-top:1px solid rgba(206,167,73,.2)"><div class="wrap contact">
+<div><div class="eyebrow">Contact us</div><h2 class="sh split-t" style="margin-bottom:34px">Let’s <span class="grad">talk.</span></h2><a class="btn fill" href="mailto:info@patsalides.com.cy">info@patsalides.com.cy</a></div>
+<dl class="rv"><div><dt>Address</dt><dd>31 Evagoras Avenue, Evagoras Building, 4th Floor, 1066 Nicosia, Cyprus</dd></div>
+<div><dt>Post</dt><dd>P.O. Box 25617, 1311 Nicosia, Cyprus</dd></div>
+<div><dt>Phone</dt><dd>+357 22 677 677<br>+357 22 674 422</dd></div></dl>
+</div></section>
+<footer><div class="wrap"><span>© Christos Patsalides LLC. Concept redesign of the firm’s public website — not an official page.</span><a href="https://www.patsalides.com.cy/">patsalides.com.cy</a></div></footer>
+</div>
+</main>
+<script src="vendor/gsap.min.js"></script><script src="vendor/ScrollTrigger.min.js"></script><script src="vendor/lenis.min.js"></script><script src="vendor/pat-scene.js"></script>
+<script>
+gsap.registerPlugin(ScrollTrigger);
+const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const L=new Lenis({lerp:.09});L.on('scroll',ScrollTrigger.update);gsap.ticker.add(t=>L.raf(t*1000));gsap.ticker.lagSmoothing(0);
+document.querySelectorAll('a[href^="#"]').forEach(a=>a.addEventListener('click',e=>{const t=document.querySelector(a.getAttribute('href'));if(t){e.preventDefault();L.scrollTo(t,{offset:-40})}}));
+// marquee
+const items=['Litigation','Insurance','Real Estate','Mass Media & Entertainment','Family Law','Corporate Services'];
+const mq=document.getElementById('mq');mq.innerHTML=[...items,...items,...items,...items].map(x=>`<span>${x}</span>`).join('');
+gsap.to(mq,{xPercent:-25,ease:'none',duration:30,repeat:-1});
+// split words
+document.querySelectorAll('.split-t').forEach(el=>{
+ const walk=n=>{[...n.childNodes].forEach(c=>{if(c.nodeType===3){const f=document.createDocumentFragment();c.textContent.split(/(\s+)/).forEach(p=>{if(!p.trim()){f.append(p);return}const s=document.createElement('span');s.className='w';s.innerHTML='<i>'+p+'</i>';f.append(s)});c.replaceWith(f)}else if(c.nodeType===1)walk(c)})};walk(el);
+ // gradient spans: keep clip on inner words
+});
+document.querySelectorAll('.grad').forEach(g=>{g.querySelectorAll('.w>i').forEach(i=>{i.style.cssText+='background:var(--g);-webkit-background-clip:text;background-clip:text;color:transparent'})});
+document.querySelectorAll('.split-t').forEach(el=>{
+ const w=el.querySelectorAll('.w>i');gsap.set(w,{yPercent:115});
+ ScrollTrigger.create({trigger:el,start:'top 88%',once:true,onEnter:()=>gsap.to(w,{yPercent:0,duration:1.1,ease:'expo.out',stagger:.06,delay:el.closest('.hero')?.4:0})});
+});
+document.querySelectorAll('.rv').forEach(el=>ScrollTrigger.create({trigger:el,start:'top 90%',once:true,onEnter:()=>gsap.to(el,{opacity:1,y:0,duration:1.1,ease:'power3.out'})}));
+const nav=document.getElementById('nav');ScrollTrigger.create({start:60,onUpdate:s=>nav.classList.toggle('s',s.scroll()>60)});
+// 3D
+const cv=document.getElementById('gl');
+if(PatScene.hasGL()&&!reduce||PatScene.hasGL()){
+ PatScene.init(cv);const S=PatScene.state;
+ gsap.to(S,{intro:1,duration:2.2,ease:'power3.out',delay:.2});
+ const m=matchMedia('(max-width:860px)').matches;
+ Object.assign(S,m?{x:0,s:1,rx:.1,ry:.45}:{x:3.9,s:.78,rx:.12,ry:.5});
+ if(!m)gsap.set(cv,{});
+ const steps=gsap.utils.toArray('.step'),dots=document.querySelectorAll('.dots b');
+ const tl=gsap.timeline({scrollTrigger:{trigger:'#story',start:'top top',end:()=>'+='+innerHeight*4,pin:'#story',scrub:.8,anticipatePin:1,
+  onUpdate:self=>{const i=Math.min(2,Math.floor(self.progress*3));dots.forEach((d,k)=>d.classList.toggle('on',k===i))}}});
+ const pose=m?[{x:0,s:.9,rx:.1,ry:1.1},{x:0,s:.9,rx:.28,ry:2.3},{x:0,s:.9,rx:.05,ry:3.6}]:[{x:-3.6,s:1.05,rx:.1,ry:1.1},{x:3.6,s:1.1,rx:.3,ry:2.3},{x:-3.6,s:1.05,rx:.05,ry:3.6}];
+ if(!m)steps.forEach(s=>{s.style.left='auto';});
+ steps.forEach((el,i)=>{
+  if(!m){el.style.left=(i%2===0)?'auto':'clamp(20px,5vw,56px)';el.style.right=(i%2===0)?'clamp(20px,5vw,56px)':'auto'}
+  const a=i*3;
+  tl.fromTo(el,{opacity:0,y:50},{opacity:1,y:0,duration:.6},a)
+    .to(S,{...pose[i],duration:1.4,ease:'power2.inOut'},a-.2)
+    .to(el,{opacity:0,y:-50,duration:.6},a+2.4);
+ });
+ // after story: return to right of the page, fade out under solid sections (covered by .solid)
+ gsap.to(S,{s:.9,scrollTrigger:{trigger:'.solid',start:'top bottom',end:'top top',scrub:true}});
+}else{cv.remove();document.querySelectorAll('.step').forEach(s=>{s.style.cssText='position:static;opacity:1;margin:40px 20px'});}
+</script></body></html>
