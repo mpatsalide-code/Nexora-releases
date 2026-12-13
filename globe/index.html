@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earth, live sun</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#02030a;color:#e8ebf5;font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+#c{position:fixed;inset:0}
+#panel{position:fixed;left:16px;bottom:16px;width:340px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow:auto;
+ background:rgba(14,17,32,.62);backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%);
+ border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:14px 14px 12px}
+h1{font-size:12px;letter-spacing:.12em;text-transform:uppercase;margin:0 0 10px;color:#aab3d6;font-weight:600}
+.time{font-size:26px;font-weight:300;letter-spacing:.01em;font-variant-numeric:tabular-nums}
+.sub{color:#9aa3c4;font-size:12px;font-variant-numeric:tabular-nums;margin-top:2px}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+button{font:inherit;color:#e8ebf5;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:6px 11px;cursor:pointer}
+button:hover{background:rgba(255,255,255,.15)}
+button[aria-pressed=true]{background:rgba(125,140,255,.35);border-color:rgba(160,170,255,.6)}
+button:focus-visible,input:focus-visible{outline:2px solid #9fb0ff;outline-offset:2px}
+label{display:block;margin-top:12px;color:#9aa3c4;font-size:12px}
+input[type=range]{width:100%;accent-color:#8c9bff;margin:6px 0 0}
+.tg{display:flex;gap:14px;margin-top:10px;color:#c9cfe8}
+.tg label{margin:0;color:inherit;display:flex;gap:6px;align-items:center}
+#msg{margin-top:10px;color:#9aa3c4;font-size:11.5px;min-height:1.4em}
+@media (max-width:520px){#panel{left:8px;right:8px;bottom:8px;width:auto;max-height:46vh}.time{font-size:22px}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="3D Earth lit by the real sun position"></canvas>
+<section id="panel" aria-label="Controls">
+ <h1>Earth &middot; live sun</h1>
+ <div class="time" id="tLocal">--:--:--</div>
+ <div class="sub" id="tDate">&nbsp;</div>
+ <div class="sub" id="tSun">&nbsp;</div>
+ <label for="scrub">Time of day (your local time)
+  <input id="scrub" type="range" min="0" max="24" step="0.01" value="12"></label>
+ <div class="row" role="group" aria-label="Time speed">
+  <button id="bLive" aria-pressed="true">Live</button>
+  <button class="sp" data-s="60" aria-pressed="false">&times;60</button>
+  <button class="sp" data-s="600" aria-pressed="false">&times;600</button>
+  <button class="sp" data-s="3600" aria-pressed="false">&times;3600</button>
+  <button id="bPause" aria-pressed="false">Pause</button>
+ </div>
+ <div class="row">
+  <button id="bLoc">Show my location</button>
+  <button id="bReset">Reset view</button>
+ </div>
+ <div class="tg">
+  <label><input type="checkbox" id="cClouds" checked> Clouds</label>
+  <label><input type="checkbox" id="cAtmo" checked> Atmosphere</label>
+ </div>
+ <div id="msg" role="status" aria-live="polite">Loading textures&hellip;</div>
+</section>
+<script src="vendor/three.min.js"></script>
+<script src="vendor/OrbitControls.js"></script>
+<script>
+(function(){
+'use strict';
+var D2R=Math.PI/180, TILT=23.44*D2R;
+
+/* ---------- sun maths ---------- */
+function dayOfYear(ms){var d=new Date(ms),s=Date.UTC(d.getUTCFullYear(),0,0);return Math.floor((ms-s)/864e5);}
+function subsolar(ms){
+  var N=dayOfYear(ms), d=new Date(ms);
+  var utcH=d.getUTCHours()+d.getUTCMinutes()/60+d.getUTCSeconds()/3600+d.getUTCMilliseconds()/3.6e6;
+  var decl=-23.44*Math.cos(D2R*360/365*(N+10));
+  var B=D2R*360/365*(N-81);
+  var eot=9.87*Math.sin(2*B)-7.53*Math.cos(B)-1.5*Math.sin(B);   // minutes
+  var lon=-15*(utcH-12)-0.25*eot;
+  lon=((lon+540)%360+360)%360-180;
+  return {lat:decl,lon:lon};
+}
+// geographic -> unit vector in Earth-local frame (matches THREE.SphereGeometry UVs, texture centred on 0 deg)
+function ll2v(lat,lon,out){var a=lat*D2R,l=lon*D2R;return (out||new THREE.Vector3()).set(Math.cos(a)*Math.cos(l),Math.sin(a),-Math.cos(a)*Math.sin(l));}
+
+/* ---------- scene ---------- */
+var canvas=document.getElementById('c');
+var renderer=new THREE.WebGLRenderer({canvas:canvas,antialias:true,alpha:false});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+var scene=new THREE.Scene();
+var camera=new THREE.PerspectiveCamera(40,1,0.1,1200);
+var tilt=new THREE.Group(); tilt.rotation.z=TILT; scene.add(tilt);
+var controls=new THREE.OrbitControls(camera,canvas);
+controls.enableDamping=true; controls.dampingFactor=0.06; controls.minDistance=1.6; controls.maxDistance=9; controls.enablePan=false; controls.rotateSpeed=0.6;
+
+var loader=new THREE.TextureLoader(), tex={}, pending=4, failed=[];
+function load(k,u){tex[k]=loader.load(u,function(t){t.anisotropy=renderer.capabilities.getMaxAnisotropy();done();},undefined,function(){failed.push(k);done();});}
+var msg=document.getElementById('msg');
+function done(){if(--pending===0){msg.textContent=failed.length?('Could not load: '+failed.join(', ')):'Textures loaded. Drag to rotate, scroll to zoom.';}}
+load('day','textures/day.jpg');load('night','textures/night.jpg');load('clouds','textures/clouds.jpg');load('sky','textures/sky.jpg');
+
+var sunLocal=new THREE.Vector3(1,0,0), sunWorld=new THREE.Vector3(1,0,0), camLocal=new THREE.Vector3();
+var COMMON_V='varying vec3 vN;varying vec3 vP;varying vec2 vUv;void main(){vUv=uv;vN=normal;vP=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}';
+
+var earthMat=new THREE.ShaderMaterial({
+ uniforms:{uDay:{value:tex.day},uNight:{value:tex.night},uSun:{value:sunLocal},uCam:{value:camLocal}},
+ vertexShader:COMMON_V,
+ fragmentShader:[
+ 'uniform sampler2D uDay,uNight;uniform vec3 uSun,uCam;varying vec3 vN;varying vec3 vP;varying vec2 vUv;',
+ 'void main(){',
+ ' vec3 n=normalize(vN);float nd=dot(n,normalize(uSun));',
+ ' vec3 day=texture2D(uDay,vUv).rgb;vec3 night=texture2D(uNight,vUv).rgb;',
+ ' float lit=smoothstep(-0.12,0.18,nd);',
+ ' float diff=max(nd,0.0);',
+ ' vec3 dayCol=day*(0.06+1.05*diff);',
+ ' float ocean=smoothstep(0.03,0.14,day.b-day.r);',
+ ' vec3 v=normalize(uCam-vP);vec3 h=normalize(normalize(uSun)+v);',
+ ' float sp=pow(max(dot(n,h),0.0),70.0)*ocean*step(0.0,nd);',
+ ' dayCol+=vec3(1.0,0.93,0.8)*sp*0.65;',
+ ' vec3 nightCol=day*0.035+night*vec3(1.25,1.0,0.8)*1.6;',
+ ' float twi=exp(-pow((nd-0.02)/0.12,2.0));',
+ ' vec3 col=mix(nightCol,dayCol,lit)+vec3(0.9,0.38,0.2)*twi*0.07*(1.0-ocean*0.5);',
+ ' gl_FragColor=vec4(col,1.0);}'].join('\n')
+});
+var earth=new THREE.Mesh(new THREE.SphereGeometry(1,128,96),earthMat); tilt.add(earth);
+
+var cloudMat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,
+ uniforms:{uMap:{value:tex.clouds},uSun:{value:sunLocal},uDrift:{value:0}},
+ vertexShader:COMMON_V,
+ fragmentShader:'uniform sampler2D uMap;uniform vec3 uSun;uniform float uDrift;varying vec3 vN;varying vec2 vUv;void main(){float a=texture2D(uMap,vec2(vUv.x+uDrift,vUv.y)).r;float nd=dot(normalize(vN),normalize(uSun));float l=smoothstep(-0.15,0.25,nd);vec3 c=mix(vec3(0.02,0.03,0.05),vec3(1.0),0.06+0.94*max(nd,0.0));gl_FragColor=vec4(c*mix(0.35,1.0,l),a*0.85);}'});
+var clouds=new THREE.Mesh(new THREE.SphereGeometry(1.012,96,64),cloudMat); tilt.add(clouds);
+
+// rim glow: shader works in view space for correct fresnel
+var rimMat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.BackSide,
+ uniforms:{uSunV:{value:new THREE.Vector3(1,0,0)}},
+ vertexShader:'varying vec3 vNv;varying vec3 vPv;void main(){vNv=normalize(normalMatrix*normal);vec4 mv=modelViewMatrix*vec4(position,1.0);vPv=mv.xyz;gl_Position=projectionMatrix*mv;}',
+ fragmentShader:'uniform vec3 uSunV;varying vec3 vNv;varying vec3 vPv;void main(){vec3 v=normalize(-vPv);float d=clamp(-dot(normalize(vNv),v),0.0,1.0);float k=pow(clamp(d/0.34,0.0,1.0),2.6);float lit=smoothstep(-0.5,0.6,dot(normalize(vNv),normalize(uSunV)));vec3 c=vec3(0.25,0.5,1.0)*k*(0.12+0.95*lit);gl_FragColor=vec4(c,k);}'});
+var atmo=new THREE.Mesh(new THREE.SphereGeometry(1.07,96,64),rimMat); scene.add(atmo);
+// inner day-side haze
+var hazeMat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
+ uniforms:{uSun:{value:sunLocal}},vertexShader:COMMON_V,
+ fragmentShader:'uniform vec3 uSun;varying vec3 vN;varying vec3 vP;void main(){float nd=dot(normalize(vN),normalize(uSun));float edge=pow(1.0-abs(dot(normalize(vN),normalize(cameraPosition-vP))),2.5);gl_FragColor=vec4(vec3(0.25,0.5,1.0)*edge*smoothstep(-0.1,0.4,nd)*0.4,1.0);}'});
+var haze=new THREE.Mesh(new THREE.SphereGeometry(1.02,96,64),hazeMat); tilt.add(haze);
+
+var skyMat=new THREE.MeshBasicMaterial({map:tex.sky,side:THREE.BackSide,depthWrite:false,color:0x9aa0b0});
+var sky=new THREE.Mesh(new THREE.SphereGeometry(600,48,32),skyMat); scene.add(sky);
+
+function glowTex(){var c=document.createElement('canvas');c.width=c.height=256;var g=c.getContext('2d'),r=g.createRadialGradient(128,128,0,128,128,128);
+ r.addColorStop(0,'rgba(255,250,235,1)');r.addColorStop(0.06,'rgba(255,240,200,.95)');r.addColorStop(0.2,'rgba(255,200,120,.35)');r.addColorStop(0.5,'rgba(255,170,90,.08)');r.addColorStop(1,'rgba(255,150,80,0)');
+ g.fillStyle=r;g.fillRect(0,0,256,256);return new THREE.CanvasTexture(c);}
+var sun=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex(),blending:THREE.AdditiveBlending,depthWrite:false,transparent:true}));
+sun.scale.set(60,60,1); scene.add(sun);
+
+var marker=new THREE.Group(); marker.visible=false; tilt.add(marker);
+var dot=new THREE.Mesh(new THREE.SphereGeometry(0.012,16,12),new THREE.MeshBasicMaterial({color:0xfff2a8}));
+var ring=new THREE.Mesh(new THREE.RingGeometry(0.02,0.026,40),new THREE.MeshBasicMaterial({color:0xffe08a,transparent:true,opacity:.9,side:THREE.DoubleSide,depthWrite:false}));
+marker.add(dot);marker.add(ring);
+var userLoc=null;
+function placeMarker(lat,lon){var v=ll2v(lat,lon);marker.position.copy(v).multiplyScalar(1.004);ring.lookAt(v.clone().multiplyScalar(3));marker.visible=true;}
+
+/* ---------- state / time ---------- */
+var st={t:Date.now(),live:true,speed:1,paused:false,dragging:false};
+var q=new URLSearchParams(location.search);
+if(q.get('at')){var a=Date.parse(q.get('at'));if(!isNaN(a)){st.t=a;st.live=false;st.speed=0;}}
+var tz=(function(){try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){return '';}})();
+function tzLon(){return -new Date(st.t).getTimezoneOffset()/4;}  // rough longitude from UTC offset
+
+var $=function(i){return document.getElementById(i);};
+var scrub=$('scrub'),bLive=$('bLive'),bPause=$('bPause'),sps=[].slice.call(document.querySelectorAll('.sp'));
+function setMode(){bLive.setAttribute('aria-pressed',st.live&&!st.paused);bPause.setAttribute('aria-pressed',st.paused);
+ sps.forEach(function(b){b.setAttribute('aria-pressed',!st.live&&!st.paused&&+b.dataset.s===st.speed);});}
+bLive.onclick=function(){st.live=true;st.paused=false;st.speed=1;st.t=Date.now();setMode();};
+sps.forEach(function(b){b.onclick=function(){st.live=false;st.paused=false;st.speed=+b.dataset.s;setMode();};});
+bPause.onclick=function(){st.paused=!st.paused;setMode();};
+function localMidnight(ms){var d=new Date(ms);d.setHours(0,0,0,0);return d.getTime();}
+scrub.addEventListener('input',function(){st.live=false;st.speed=0;st.paused=false;st.t=localMidnight(st.t)+(+scrub.value)*3.6e6;setMode();});
+scrub.addEventListener('pointerdown',function(){st.dragging=true;});
+window.addEventListener('pointerup',function(){st.dragging=false;});
+$('cClouds').onchange=function(e){clouds.visible=e.target.checked;};
+$('cAtmo').onchange=function(e){atmo.visible=haze.visible=e.target.checked;};
+
+var camGoal=null;
+function aimAt(lat,lon){
+  var v=ll2v(lat,lon).applyQuaternion(tilt.quaternion);
+  var dist=camera.position.length()||3.3;
+  camGoal={pos:v.multiplyScalar(dist),t:0,from:camera.position.clone()};
+}
+function resetView(){aimAt(userLoc?userLoc.lat:20,userLoc?userLoc.lon:tzLon());}
+$('bReset').onclick=function(){camera.position.length()>0&&(camera.position.setLength(3.3));resetView();};
+$('bLoc').onclick=function(){
+  if(!('geolocation' in navigator)||!navigator.geolocation||!navigator.geolocation.getCurrentPosition){fallback('Location is not available here.');return;}
+  msg.textContent='Waiting for your browser’s permission…';
+  try{navigator.geolocation.getCurrentPosition(function(p){userLoc={lat:p.coords.latitude,lon:p.coords.longitude};placeMarker(userLoc.lat,userLoc.lon);aimAt(userLoc.lat,userLoc.lon);
+    msg.textContent='Showing your location ('+userLoc.lat.toFixed(2)+', '+userLoc.lon.toFixed(2)+'). It stays in this tab only.';},
+    function(){fallback('Location was declined.');},{timeout:10000,maximumAge:600000});}
+  catch(e){fallback('Location is not available here.');}
+};
+function fallback(why){userLoc=null;marker.visible=false;aimAt(20,tzLon());msg.textContent=why+' Facing longitude '+tzLon().toFixed(0)+'° from your time zone ('+(tz||'unknown')+').';}
+
+/* ---------- resize / loop ---------- */
+function resize(){var w=window.innerWidth,h=window.innerHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();
+ var narrow=w/h<0.8;camera.fov=narrow?58:40;camera.updateProjectionMatrix();}
+window.addEventListener('resize',resize);resize();
+camera.position.copy(ll2v(20,tzLon()).applyQuaternion(tilt.quaternion).multiplyScalar(3.3));
+
+var last=performance.now(),tmpV=new THREE.Vector3(),fmt2=function(n){return (n<10?'0':'')+n;};
+function frame(now){
+  var dt=Math.min((now-last)/1000,0.1);last=now;
+  if(!st.paused){ if(st.live){st.t=Date.now();} else {st.t+=dt*st.speed*1000;} }
+  var s=subsolar(st.t);
+  ll2v(s.lat,s.lon,sunLocal);
+  sunWorld.copy(sunLocal).applyQuaternion(tilt.quaternion);
+  sun.position.copy(sunWorld).multiplyScalar(320);
+  tilt.updateMatrixWorld();
+  camLocal.copy(camera.position); tilt.worldToLocal(camLocal);
+  cloudMat.uniforms.uDrift.value=(st.t/1000/3600*0.0012)%1;
+  var sv=sunWorld.clone().transformDirection(camera.matrixWorldInverse);rimMat.uniforms.uSunV.value.copy(sv);
+  if(marker.visible){var p=0.5+0.5*Math.sin(now/450);ring.scale.setScalar(1+p*0.9);ring.material.opacity=0.9-p*0.6;}
+  if(camGoal){camGoal.t=Math.min(1,camGoal.t+dt/1.1);var k=camGoal.t*camGoal.t*(3-2*camGoal.t);
+    camera.position.copy(camGoal.from).lerp(camGoal.pos,k).setLength(camGoal.from.length()+(camGoal.pos.length()-camGoal.from.length())*k);
+    if(camGoal.t>=1)camGoal=null;}
+  controls.update();
+  camera.updateMatrixWorld();camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+  var d=new Date(st.t);
+  $('tLocal').textContent=fmt2(d.getHours())+':'+fmt2(d.getMinutes())+':'+fmt2(d.getSeconds());
+  $('tDate').textContent=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short',year:'numeric'})+(tz?' · '+tz:'')+(st.live?' · live':'');
+  $('tSun').textContent='Sun overhead at '+Math.abs(s.lat).toFixed(1)+'°'+(s.lat>=0?'N':'S')+', '+Math.abs(s.lon).toFixed(1)+'°'+(s.lon>=0?'E':'W');
+  if(!st.dragging)scrub.value=((st.t-localMidnight(st.t))/3.6e6).toFixed(3);
+  renderer.render(scene,camera);requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.addEventListener('load',function(){/*textures may arrive after first frame; refresh uniforms*/
+ earthMat.uniforms.uDay.value=tex.day;earthMat.uniforms.uNight.value=tex.night;cloudMat.uniforms.uMap.value=tex.clouds;skyMat.map=tex.sky;skyMat.needsUpdate=true;});
+
+/* ---------- self-test (console) ---------- */
+(function(){
+  var r=[],ok=function(n,c,i){r.push(c);console.log((c?'PASS ':'FAIL ')+n+(i?' ('+i+')':''));};
+  var a=subsolar(Date.UTC(2026,2,20,12));ok('equinox 12:00 UTC sun near lon 0',Math.abs(a.lon)<4.2&&Math.abs(a.lat)<1.2,a.lat.toFixed(2)+','+a.lon.toFixed(2));
+  var b=subsolar(Date.UTC(2026,5,21,12));ok('June solstice decl ~23.44N',Math.abs(b.lat-23.44)<0.5,b.lat.toFixed(2));
+  var c=subsolar(Date.UTC(2026,11,21,12));ok('December solstice decl ~23.44S',Math.abs(c.lat+23.44)<0.5,c.lat.toFixed(2));
+  var d=subsolar(Date.UTC(2026,2,20,18));ok('18:00 UTC sun near 90W',Math.abs(d.lon+90)<5,d.lon.toFixed(2));
+  var v0=ll2v(0,0),v90=ll2v(0,90),vN=ll2v(90,0);
+  ok('lat0 lon0 -> +x',v0.distanceTo(new THREE.Vector3(1,0,0))<1e-9);
+  ok('east 90 -> -z',v90.distanceTo(new THREE.Vector3(0,0,-1))<1e-9);
+  ok('north pole -> +y',vN.distanceTo(new THREE.Vector3(0,1,0))<1e-9);
+  console.log(r.every(Boolean)?'ALL PASS ('+r.length+'/'+r.length+')':'SOME FAILED');
+})();
+window.__globe={st:st,subsolar:subsolar,sunLocal:sunLocal,ll2v:ll2v,tex:tex,camera:camera};
+setMode();
+})();
+</script>
+</body>
+</html>
